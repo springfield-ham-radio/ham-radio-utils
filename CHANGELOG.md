@@ -1,3 +1,9 @@
+## [4.21.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.20.0...v4.21.0) (2026-12-02)
+
+### Features
+
+* **memory-map:** accept ui scale, unit, and step ([#53](https://github.com/springfield-ham-radio/ham-radio-utils/issues/53)) ([10061fa](https://github.com/springfield-ham-radio/ham-radio-utils/commit/10061fa61475b6c4dc91a848800dba6900136fd2))
+
 ## [4.20.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.19.1...v4.20.0) (2026-11-27)
 
 ### Features
