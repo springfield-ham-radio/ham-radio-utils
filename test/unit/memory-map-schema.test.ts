@@ -268,4 +268,61 @@ describe('memory-map schema groups', () => {
     expect(icon?.value?.choices?.find((choice) => choice.label === 'Radio')?.value).toBe('\\Y');
     expect(icon?.value?.choices?.find((choice) => choice.label === 'RV')?.value).toBe('/R');
   });
+
+  it('accepts optional ui scale, unit, and step for display formatting', () => {
+    const validator = new SchemaValidator();
+
+    const result = validator.validateMemoryMap({
+      structs: [
+        {
+          id: 'settings',
+          seek: 0,
+          fields: [
+            {
+              id: 'rxFreq',
+              type: 'u32',
+              value: { kind: 'integer', min: 0, max: 999_999_999 },
+              ui: {
+                group: 'basic',
+                label: 'Receive frequency',
+                widget: 'integer',
+                scale: 1_000_000,
+                unit: 'MHz',
+                step: 0.1,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result.valid, result.errors?.join('; ')).toBe(true);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('rejects invalid ui scale, unit, step, and unknown ui keys', () => {
+    const validator = new SchemaValidator();
+    const baseUi = {
+      group: 'basic',
+      label: 'Receive frequency',
+      widget: 'integer' as const,
+    };
+    const field = (ui: Record<string, unknown>) => ({
+      structs: [
+        {
+          id: 'settings',
+          seek: 0,
+          fields: [{ id: 'rxFreq', type: 'u32', ui: { ...baseUi, ...ui } }],
+        },
+      ],
+    });
+
+    expect(validator.validateMemoryMap(field({ scale: 0 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ scale: -1 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ step: 0 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ step: -0.1 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ unit: '' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ scale: '1000000' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ extra: true })).valid).toBe(false);
+  });
 });

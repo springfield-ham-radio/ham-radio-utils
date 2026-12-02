@@ -144,7 +144,22 @@
           "additionalProperties": false
         },
         "writable": { "type": "boolean" },
-        "order": { "type": "integer" }
+        "order": { "type": "integer" },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Display divisor: stored integer divided by scale for UI (e.g. Hz → MHz with 1000000)"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Suffix label shown with the scaled display value (e.g. MHz)"
+        },
+        "step": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Increment in display units for steppers or spinners"
+        }
       },
       "additionalProperties": false
     },
