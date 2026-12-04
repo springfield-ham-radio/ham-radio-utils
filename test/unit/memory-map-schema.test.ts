@@ -300,6 +300,38 @@ describe('memory-map schema groups', () => {
     expect(result.errors).toBeUndefined();
   });
 
+  it('accepts optional ui storageOffset for display formatting', () => {
+    const validator = new SchemaValidator();
+
+    for (const storageOffset of [-1_000_000, 0, 1_000_000]) {
+      const result = validator.validateMemoryMap({
+        structs: [
+          {
+            id: 'settings',
+            seek: 0,
+            fields: [
+              {
+                id: 'upperLimitHz',
+                type: 'u32',
+                value: { kind: 'integer', min: 0, max: 999_999_999 },
+                ui: {
+                  group: 'basic',
+                  label: 'Upper limit',
+                  widget: 'integer',
+                  scale: 1_000_000,
+                  unit: 'MHz',
+                  storageOffset,
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.valid, result.errors?.join('; ')).toBe(true);
+    }
+  });
+
   it('rejects invalid ui scale, unit, step, and unknown ui keys', () => {
     const validator = new SchemaValidator();
     const baseUi = {
@@ -323,6 +355,7 @@ describe('memory-map schema groups', () => {
     expect(validator.validateMemoryMap(field({ step: -0.1 })).valid).toBe(false);
     expect(validator.validateMemoryMap(field({ unit: '' })).valid).toBe(false);
     expect(validator.validateMemoryMap(field({ scale: '1000000' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ storageOffset: '-1000000' })).valid).toBe(false);
     expect(validator.validateMemoryMap(field({ extra: true })).valid).toBe(false);
   });
 });

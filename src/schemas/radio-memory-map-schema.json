@@ -159,6 +159,10 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "description": "Increment in display units for steppers or spinners"
+        },
+        "storageOffset": {
+          "type": "number",
+          "description": "Added to the stored integer before dividing by scale for display; subtracted after round(display × scale) on encode. EEPROM bytes are unchanged (e.g. -1000000 shows 1 MHz below the stored Hz word)."
         }
       },
       "additionalProperties": false
