@@ -1,3 +1,9 @@
+## [4.22.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.21.0...v4.22.0) (2026-12-04)
+
+### Features
+
+* support a display offset on memory map UI fields ([#56](https://github.com/springfield-ham-radio/ham-radio-utils/issues/56)) ([a2defc9](https://github.com/springfield-ham-radio/ham-radio-utils/commit/a2defc97dbee25b7bfa8cf530b5992730e1adc83))
+
 ## [4.21.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.20.0...v4.21.0) (2026-12-02)
 
 ### Features
