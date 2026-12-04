@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { RadioMemoryMap } from '@springfield/ham-radio-api';
+import type { RadioMemoryConfig, RadioMemoryMap } from '@springfield/ham-radio-api';
+import { decodeMemoryMap, encodeMemoryMap } from '../../src/memory/memory-map-codec.js';
 import {
   collectChannelMemoryMapUiFields,
   collectMemoryMapUiFields,
   collectMemoryMapUiGroups,
+  displayUnitsToStored,
   formatMemoryMapFieldValue,
+  memoryMapStorageOffset,
+  storedUnitsToDisplay,
 } from '../../src/memory/memory-map-ui.js';
 
 const sampleMap: RadioMemoryMap = {
@@ -210,5 +214,123 @@ describe('collectMemoryMapUiGroups', () => {
       'uhf_enable',
       'vhf_lower',
     ]);
+  });
+});
+
+const megahertzScale = 1_000_000;
+const upperOffsetHz = -1_000_000;
+
+describe('memory map display storage offset helpers', () => {
+  it('should convert Kenwood-style upper limits for display and encode', () => {
+    expect(storedUnitsToDisplay(174_000_000, megahertzScale, upperOffsetHz)).toBe(173);
+    expect(storedUnitsToDisplay(470_000_000, megahertzScale, upperOffsetHz)).toBe(469);
+    expect(displayUnitsToStored(173, megahertzScale, upperOffsetHz)).toBe(174_000_000);
+    expect(displayUnitsToStored(469, megahertzScale, upperOffsetHz)).toBe(470_000_000);
+  });
+
+  it('should round fractional megahertz steps in stored hertz', () => {
+    expect(displayUnitsToStored(173.1, megahertzScale, upperOffsetHz)).toBe(174_100_000);
+
+    const display = 173 + 0.1;
+    expect(displayUnitsToStored(display, megahertzScale, upperOffsetHz)).toBe(174_100_000);
+  });
+
+  it('should shift stored min and max into display bounds', () => {
+    const minStored = 136_000_000;
+    const maxStored = 174_000_000;
+
+    expect(storedUnitsToDisplay(minStored, megahertzScale, 0)).toBe(136);
+    expect(storedUnitsToDisplay(maxStored, megahertzScale, upperOffsetHz)).toBe(173);
+  });
+
+  it('should treat a zero offset like plain scale division', () => {
+    expect(storedUnitsToDisplay(88_100_000, megahertzScale, 0)).toBe(88.1);
+    expect(displayUnitsToStored(88.1, megahertzScale, 0)).toBe(88_100_000);
+    expect(storedUnitsToDisplay(88_100_000, megahertzScale, memoryMapStorageOffset({}))).toBe(88.1);
+  });
+
+  it('should default scale to 1 when only storageOffset is set', () => {
+    expect(storedUnitsToDisplay(10, undefined, 2)).toBe(12);
+    expect(displayUnitsToStored(12, undefined, 2)).toBe(10);
+  });
+});
+
+describe('collectMemoryMapUiFields storageOffset', () => {
+  it('should copy storageOffset on the collected ui object', () => {
+    const memoryMap: RadioMemoryMap = {
+      structs: [
+        {
+          id: 'progVfo',
+          seek: 0,
+          fields: [
+            {
+              id: 'upperLimitHz',
+              type: 'u32',
+              value: { kind: 'integer', min: 136_000_000, max: 174_000_000 },
+              ui: {
+                group: 'other',
+                label: 'VHF upper',
+                widget: 'integer',
+                scale: megahertzScale,
+                unit: 'MHz',
+                storageOffset: upperOffsetHz,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const [field] = collectMemoryMapUiFields(memoryMap);
+
+    expect(field?.ui.storageOffset).toBe(upperOffsetHz);
+    expect(field?.ui.scale).toBe(megahertzScale);
+  });
+});
+
+describe('memory map codec with ui.storageOffset', () => {
+  const memoryConfig: RadioMemoryConfig = {
+    chunkSize: 64,
+    addressSize: 2,
+    addressEndianness: 'little',
+    segments: { settings: { startAddress: 0, endAddress: 255 } },
+  };
+
+  const offsetMap: RadioMemoryMap = {
+    structs: [
+      {
+        id: 'progVfo',
+        seek: 0,
+        fields: [
+          {
+            id: 'upperLimitHz',
+            type: 'u32',
+            value: { kind: 'integer', min: 0, max: 999_999_999 },
+            ui: {
+              group: 'other',
+              label: 'Upper',
+              widget: 'integer',
+              scale: megahertzScale,
+              storageOffset: upperOffsetHz,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  it('should leave u32 EEPROM bytes unchanged when ui carries storageOffset', () => {
+    const contents = new Uint8Array(256);
+    const stored = 174_000_000;
+
+    encodeMemoryMap(offsetMap, { progVfo: { upperLimitHz: stored } }, contents, memoryConfig);
+
+    const before = contents.slice(0, 4);
+    const decoded = decodeMemoryMap(offsetMap, contents, memoryConfig);
+
+    encodeMemoryMap(offsetMap, decoded, contents, memoryConfig);
+
+    expect(contents.slice(0, 4)).toEqual(before);
+    expect(decoded.progVfo).toEqual({ upperLimitHz: stored });
   });
 });

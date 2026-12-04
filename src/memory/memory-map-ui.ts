@@ -7,6 +7,42 @@ import type {
   RadioSettingValue,
 } from '@springfield/ham-radio-api';
 
+/** `RadioMemoryMapFieldUi` plus optional display offset until ham-radio-api publishes it. */
+export type RadioMemoryMapFieldUiWithStorage = RadioMemoryMapFieldUi & {
+  storageOffset?: number;
+};
+
+function positiveDisplayScale(scale: number | undefined): number {
+  return typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+/**
+ * Stored-unit offset applied before `scale` divides for display (default 0).
+ */
+export function memoryMapStorageOffset(ui: Pick<RadioMemoryMapFieldUiWithStorage, 'storageOffset'>): number {
+  const offset = ui.storageOffset;
+
+  if (typeof offset === 'number' && Number.isFinite(offset)) {
+    return offset;
+  }
+
+  return 0;
+}
+
+/**
+ * Convert a stored EEPROM integer to display units: (stored + storageOffset) / scale.
+ */
+export function storedUnitsToDisplay(stored: number, scale: number | undefined, storageOffset: number): number {
+  return (stored + storageOffset) / positiveDisplayScale(scale);
+}
+
+/**
+ * Convert display units back to stored EEPROM units: round(display × scale) - storageOffset.
+ */
+export function displayUnitsToStored(display: number, scale: number | undefined, storageOffset: number): number {
+  return Math.round(display * positiveDisplayScale(scale)) - storageOffset;
+}
+
 /**
  * Flattened field descriptor for schema-driven settings UI.
  */
@@ -16,7 +52,7 @@ export interface RadioMemoryMapUiField {
   structId: string;
   fieldId: string;
   arrayIndex?: number;
-  ui: RadioMemoryMapFieldUi;
+  ui: RadioMemoryMapFieldUiWithStorage;
   value?: RadioMemoryMapValueKind;
 }
 
