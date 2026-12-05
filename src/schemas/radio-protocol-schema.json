@@ -34,6 +34,10 @@
         "manufacturer": {
           "type": "string",
           "description": "Radio manufacturer name"
+        },
+        "family": {
+          "type": "string",
+          "description": "Optional catalog grouping for firmware-specific configs of one hardware family"
         }
       }
     },
@@ -197,6 +201,13 @@
               }
             }
           }
+        },
+        "protect": {
+          "type": "array",
+          "description": "EEPROM ranges that must never be written",
+          "items": {
+            "$ref": "#/definitions/protectedRange"
+          }
         }
       }
     },
@@ -217,6 +228,15 @@
     "onError": {
       "$ref": "#/definitions/onError",
       "description": "Optional cleanup exchanges run after a read or write failure (or cancel)"
+    },
+    "framing": {
+      "$ref": "#/definitions/framing"
+    },
+    "session": {
+      "$ref": "#/definitions/session"
+    },
+    "firmware": {
+      "$ref": "#/definitions/firmwareRule"
     }
   },
   "definitions": {
@@ -229,14 +249,14 @@
           "type": "array",
           "description": "Cleanup exchanges after a failed or cancelled readMemory",
           "items": {
-            "$ref": "#/definitions/exchangeStep"
+            "$ref": "#/definitions/protocolExchangeStep"
           }
         },
         "writeMemory": {
           "type": "array",
           "description": "Cleanup exchanges after a failed or cancelled writeMemory",
           "items": {
-            "$ref": "#/definitions/exchangeStep"
+            "$ref": "#/definitions/protocolExchangeStep"
           }
         }
       }
@@ -262,7 +282,7 @@
       ]
     },
     "byteToken": {
-      "description": "A send/expect token: a byte, hex string (0x50), ASCII opcode (S), or placeholder ($address)",
+      "description": "Literal byte or placeholder token",
       "oneOf": [
         {
           "type": "integer",
@@ -271,7 +291,26 @@
         },
         {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "not": {
+            "pattern": "^\\$"
+          }
+        },
+        {
+          "type": "string",
+          "const": "$data"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\$(address|block|chunkSize|length)(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?([+-][0-9]+)?$"
+        },
+        {
+          "type": "string",
+          "const": "$session"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\$var\\.[A-Za-z0-9_]+(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?$"
         }
       ]
     },
@@ -319,6 +358,22 @@
             "until": {
               "$ref": "#/definitions/byteToken",
               "description": "Read until this delimiter byte; the delimiter is not included (Kenwood CAT CR)"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "prefix"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "prefix": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/byteToken"
+              },
+              "minItems": 1
             }
           }
         }
@@ -416,7 +471,7 @@
     },
     "exchangeStep": {
       "type": "object",
-      "description": "Send bytes and/or wait for a reply",
+      "description": "Top-level exchange with optional extract, retry and failWhen",
       "anyOf": [
         {
           "required": [
@@ -462,6 +517,26 @@
           "description": "Switch serial baud rate before send/expect (TH-D74 clone transfers at 57600)",
           "minimum": 1200,
           "maximum": 115200
+        },
+        "framed": {
+          "type": "boolean",
+          "description": "When false, send and receive raw bytes"
+        },
+        "extract": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/extract"
+          }
+        },
+        "retry": {
+          "$ref": "#/definitions/retry"
+        },
+        "failWhen": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/failWhen"
+          },
+          "minItems": 1
         }
       }
     },
@@ -501,8 +576,8 @@
               "$ref": "#/definitions/expect"
             },
             "ack": {
-              "$ref": "#/definitions/exchangeStep",
-              "description": "Optional exchange after each chunk"
+              "$ref": "#/definitions/protocolExchangeStep",
+              "description": "Optional exchange after each chunk (inherits read.retry)"
             },
             "timeout": {
               "type": "integer",
@@ -517,6 +592,12 @@
             "ready": {
               "$ref": "#/definitions/byteToken",
               "description": "Byte prefixed to the next chunk when ack.expect times out. UV-5R clone uses 0x06 with ack.timeout 50 so a silent radio is not held until it answers 0xFE."
+            },
+            "framed": {
+              "type": "boolean"
+            },
+            "retry": {
+              "$ref": "#/definitions/retry"
             }
           }
         }
@@ -595,8 +676,650 @@
               "type": "integer",
               "description": "Timeout in milliseconds for each chunk exchange",
               "minimum": 1
+            },
+            "framed": {
+              "type": "boolean"
+            },
+            "retry": {
+              "$ref": "#/definitions/retry"
+            },
+            "verify": {
+              "$ref": "#/definitions/writeVerify"
+            },
+            "alignment": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Chunk start and length must be multiples of this value"
             }
           }
+        }
+      }
+    },
+    "integerType": {
+      "type": "string",
+      "enum": [
+        "u8",
+        "u16le",
+        "u16be",
+        "u24le",
+        "u24be",
+        "u32le",
+        "u32be"
+      ]
+    },
+    "crcParameters": {
+      "type": "object",
+      "required": [
+        "width",
+        "poly",
+        "init",
+        "refIn",
+        "refOut",
+        "xorOut"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "type": "integer",
+          "enum": [
+            8,
+            16,
+            24,
+            32
+          ]
+        },
+        "poly": {
+          "type": "string"
+        },
+        "init": {
+          "type": "string"
+        },
+        "refIn": {
+          "type": "boolean"
+        },
+        "refOut": {
+          "type": "boolean"
+        },
+        "xorOut": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        }
+      }
+    },
+    "checksumAlgorithm": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "crc16-xmodem",
+            "crc16-ibm-3740",
+            "crc16-kermit",
+            "crc16-modbus",
+            "crc16-arc",
+            "crc8-smbus",
+            "sum8",
+            "xor8"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "crc"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "crc": {
+              "$ref": "#/definitions/crcParameters"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "sum8"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "sum8": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "complement": {
+                  "type": "string",
+                  "enum": [
+                    "ones",
+                    "twos"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "frameField": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "type",
+            "bytes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "const"
+            },
+            "bytes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/byteToken"
+              },
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "type",
+            "size",
+            "counts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "length"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "endianness": {
+              "type": "string",
+              "enum": [
+                "little",
+                "big"
+              ]
+            },
+            "counts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "adjust": {
+              "type": "integer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "payload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "type",
+            "algorithm",
+            "covers"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "checksum"
+            },
+            "algorithm": {
+              "$ref": "#/definitions/checksumAlgorithm"
+            },
+            "endianness": {
+              "type": "string",
+              "enum": [
+                "little",
+                "big"
+              ]
+            },
+            "covers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "frameTransform": {
+      "type": "object",
+      "required": [
+        "type",
+        "covers",
+        "key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "xor"
+        },
+        "covers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "key": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/byteToken"
+          },
+          "minItems": 1
+        },
+        "keyStart": {
+          "type": "string",
+          "enum": [
+            "span",
+            "frame"
+          ]
+        }
+      }
+    },
+    "frameDecode": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verifyChecksum": {
+          "type": "boolean"
+        },
+        "resync": {
+          "type": "string",
+          "enum": [
+            "header",
+            "none"
+          ]
+        },
+        "maxFrameBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "discardEcho": {
+          "type": "boolean"
+        }
+      }
+    },
+    "framing": {
+      "type": "object",
+      "required": [
+        "layout"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "layout": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/frameField"
+          },
+          "minItems": 1
+        },
+        "transforms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/frameTransform"
+          }
+        },
+        "decode": {
+          "$ref": "#/definitions/frameDecode"
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "token"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "type": "object",
+          "required": [
+            "length",
+            "value"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            },
+            "value": {
+              "oneOf": [
+                {
+                  "const": "random"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/byteToken"
+                  },
+                  "minItems": 1
+                }
+              ]
+            }
+          }
+        },
+        "idleTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "extract": {
+      "type": "object",
+      "required": [
+        "offset",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "ascii",
+                "bytes",
+                "hex"
+              ]
+            },
+            {
+              "$ref": "#/definitions/integerType"
+            }
+          ]
+        },
+        "trim": {
+          "const": "nul"
+        }
+      }
+    },
+    "retry": {
+      "type": "object",
+      "required": [
+        "attempts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "delayMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "on": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "timeout",
+              "mismatch"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "failWhen": {
+      "type": "object",
+      "required": [
+        "prefix",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "prefix": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/byteToken"
+          },
+          "minItems": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "writeVerify": {
+      "type": "object",
+      "required": [
+        "send",
+        "expect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "send": {
+          "$ref": "#/definitions/sendData"
+        },
+        "expect": {
+          "$ref": "#/definitions/expect"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "protectedRange": {
+      "type": "object",
+      "required": [
+        "startAddress",
+        "endAddress"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "startAddress": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endAddress": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "firmwareRule": {
+      "type": "object",
+      "required": [
+        "variable",
+        "label",
+        "match"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "variable": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "match": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "exact"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "exact": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "prefix"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "prefix": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "regex"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "regex": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "semver": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "onMismatch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "write": {
+              "const": "refuse"
+            },
+            "read": {
+              "type": "string",
+              "enum": [
+                "refuse",
+                "warn",
+                "allow"
+              ]
+            }
+          }
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "protocolExchangeStep": {
+      "type": "object",
+      "description": "Serial exchange without session extract, retry or failWhen (ack sub-exchanges and onError cleanup)",
+      "anyOf": [
+        {
+          "required": [
+            "send"
+          ]
+        },
+        {
+          "required": [
+            "expect"
+          ]
+        },
+        {
+          "required": [
+            "setBaudRate"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Human-readable description of the step"
+        },
+        "send": {
+          "$ref": "#/definitions/sendData"
+        },
+        "expect": {
+          "$ref": "#/definitions/expect"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in milliseconds",
+          "minimum": 1,
+          "default": 5000
+        },
+        "delay": {
+          "type": "integer",
+          "description": "Milliseconds to wait after send",
+          "minimum": 0
+        },
+        "setBaudRate": {
+          "type": "integer",
+          "description": "Switch serial baud rate before send/expect (TH-D74 clone transfers at 57600)",
+          "minimum": 1200,
+          "maximum": 115200
+        },
+        "framed": {
+          "type": "boolean",
+          "description": "When false, send and receive raw bytes"
         }
       }
     }
