@@ -1,3 +1,9 @@
+## [4.23.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.22.0...v4.23.0) (2026-12-05)
+
+### Features
+
+* **schema:** add framing, firmware gate and write-safety protocol schema ([#57](https://github.com/springfield-ham-radio/ham-radio-utils/issues/57)) ([d49d5fd](https://github.com/springfield-ham-radio/ham-radio-utils/commit/d49d5fd52465b13d05716797bfb4261982b5b74e))
+
 ## [4.22.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.21.0...v4.22.0) (2026-12-04)
 
 ### Features
