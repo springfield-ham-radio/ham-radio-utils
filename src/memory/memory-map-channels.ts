@@ -55,6 +55,20 @@ function structHasField(struct: { fields: { id: string }[] } | undefined, fieldI
   return Boolean(struct?.fields.some((field) => field.id === fieldId));
 }
 
+function splitToneModes(splitTones: RadioMemoryMapSplitTones): {
+  noneMode: number;
+  ctcssMode: number;
+  dcsMode: number;
+  reverseDcsMode: number;
+} {
+  return {
+    noneMode: splitTones.noneMode ?? 0,
+    ctcssMode: splitTones.ctcssMode ?? 1,
+    dcsMode: splitTones.dcsMode ?? 2,
+    reverseDcsMode: splitTones.reverseDcsMode ?? 3,
+  };
+}
+
 /**
  * Decode per-side tone mode and code index into a {@link RadioMemoryMapToneValue}.
  */
@@ -63,10 +77,7 @@ export function decodeSplitTone(
   side: RadioMemoryMapSplitToneSideBinding,
   splitTones: RadioMemoryMapSplitTones,
 ): RadioMemoryMapToneValue {
-  const noneMode = splitTones.noneMode ?? 0;
-  const ctcssMode = splitTones.ctcssMode ?? 1;
-  const dcsMode = splitTones.dcsMode ?? 2;
-  const reverseDcsMode = splitTones.reverseDcsMode ?? 3;
+  const { noneMode, ctcssMode, dcsMode, reverseDcsMode } = splitToneModes(splitTones);
 
   const modeRaw = record[side.mode];
   const codeRaw = record[side.code];
@@ -116,10 +127,7 @@ export function encodeSplitTone(
   tone: RadioMemoryMapToneValue,
   splitTones: RadioMemoryMapSplitTones,
 ): { mode: number; code: number } {
-  const noneMode = splitTones.noneMode ?? 0;
-  const ctcssMode = splitTones.ctcssMode ?? 1;
-  const dcsMode = splitTones.dcsMode ?? 2;
-  const reverseDcsMode = splitTones.reverseDcsMode ?? 3;
+  const { noneMode, ctcssMode, dcsMode, reverseDcsMode } = splitToneModes(splitTones);
 
   if (tone.mode === 'none') {
     return { mode: noneMode, code: 0 };
@@ -134,20 +142,16 @@ export function encodeSplitTone(
     return { mode: ctcssMode, code: index };
   }
 
-  if (tone.mode === 'dcs') {
-    const index = splitTones.dcs.indexOf(tone.code);
-    if (index < 0) {
-      return { mode: noneMode, code: 0 };
-    }
-
-    if (tone.polarity === 'R') {
-      return { mode: reverseDcsMode, code: index };
-    }
-
-    return { mode: dcsMode, code: index };
+  const index = splitTones.dcs.indexOf(tone.code);
+  if (index < 0) {
+    return { mode: noneMode, code: 0 };
   }
 
-  return { mode: noneMode, code: 0 };
+  if (tone.polarity === 'R') {
+    return { mode: reverseDcsMode, code: index };
+  }
+
+  return { mode: dcsMode, code: index };
 }
 
 function transmitFrequencyFromRecord(record: Record<string, RadioSettingValue>, bindings: NonNullable<RadioMemoryMap['channelBindings']>): number {

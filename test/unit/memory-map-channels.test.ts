@@ -500,6 +500,37 @@ describe('UV-K5 split tone fields', () => {
       mode: 'none',
     });
 
+    expect(decodeSplitTone({ rxToneType: 10, rxToneCode: 1 }, splitTones.receive, customSplit)).toEqual({
+      mode: 'none',
+    });
+    expect(decodeSplitTone({ rxToneType: 12, rxToneCode: 0 }, splitTones.receive, customSplit)).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'N',
+    });
+    expect(decodeSplitTone({ rxToneType: 13, rxToneCode: 0 }, splitTones.receive, customSplit)).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'R',
+    });
+    expect(decodeSplitTone({ rxToneType: 1, rxToneCode: 1 }, splitTones.receive, customSplit)).toEqual({
+      mode: 'none',
+    });
+
+    expect(encodeSplitTone({ mode: 'none' }, customSplit)).toEqual({ mode: 10, code: 0 });
+    expect(encodeSplitTone({ mode: 'ctcss', value: 885 }, customSplit)).toEqual({ mode: 11, code: 1 });
+    expect(encodeSplitTone({ mode: 'dcs', code: 23, polarity: 'N' }, customSplit)).toEqual({
+      mode: 12,
+      code: 0,
+    });
+    expect(encodeSplitTone({ mode: 'dcs', code: 23, polarity: 'R' }, customSplit)).toEqual({
+      mode: 13,
+      code: 0,
+    });
     expect(encodeSplitTone({ mode: 'ctcss', value: 9999 }, splitTones)).toEqual({ mode: 0, code: 0 });
+    expect(encodeSplitTone({ mode: 'dcs', code: 754, polarity: 'N' }, splitTones)).toEqual({
+      mode: 0,
+      code: 0,
+    });
   });
 });

@@ -444,6 +444,8 @@ describe('memory-map schema splitTones bindings', () => {
   };
 
   it('accepts splitTones with optional mode overrides', () => {
+    expect(validator.validateMemoryMap(baseMap).valid, 'splitTones without overrides').toBe(true);
+
     const result = validator.validateMemoryMap({
       ...baseMap,
       channelBindings: {
@@ -461,8 +463,6 @@ describe('memory-map schema splitTones bindings', () => {
   });
 
   it('rejects missing splitTones parts, invalid modes, and unknown keys', () => {
-    expect(validator.validateMemoryMap(baseMap).valid).toBe(true);
-
     const withoutReceive = { ...splitTones };
     delete (withoutReceive as { receive?: unknown }).receive;
     expect(
@@ -478,6 +478,47 @@ describe('memory-map schema splitTones bindings', () => {
       validator.validateMemoryMap({
         ...baseMap,
         channelBindings: { ...baseMap.channelBindings, splitTones: withoutDcs },
+      }).valid,
+    ).toBe(false);
+
+    for (const key of ['transmit', 'ctcss'] as const) {
+      const without = { ...splitTones };
+      delete (without as Record<string, unknown>)[key];
+      expect(
+        validator.validateMemoryMap({
+          ...baseMap,
+          channelBindings: { ...baseMap.channelBindings, splitTones: without },
+        }).valid,
+      ).toBe(false);
+    }
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, ctcss: [88.5] },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, ctcssMode: 1.5 },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, dcs: [] },
+        },
       }).valid,
     ).toBe(false);
 
