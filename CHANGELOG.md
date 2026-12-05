@@ -1,3 +1,10 @@
+## [4.23.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.23.0...v4.23.1) (2026-12-05)
+
+### Bug Fixes
+
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([4ba4447](https://github.com/springfield-ham-radio/ham-radio-utils/commit/4ba444722b5f07b5d661a824ad6e941cd2446e70))
+* **deps:** bump undici from 6.28.0 to 6.29.1 ([d8cb0f8](https://github.com/springfield-ham-radio/ham-radio-utils/commit/d8cb0f87a1576bfe601c4db29d62c55405066fab))
+
 ## [4.23.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.22.0...v4.23.0) (2026-12-05)
 
 ### Features
