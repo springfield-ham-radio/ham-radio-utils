@@ -143,15 +143,15 @@ describe('protocol schema semantic lint', () => {
     expect(result.errors).toContain('/readMemory/0: $var.fw used before extract');
   });
 
-  it('requires config-level framing when prefix expect runs framed', () => {
+  it('rejects prefix expect without framing when it would run unframed', () => {
     const validator = new SchemaValidator();
 
-    const explicitFramed = validator.validateRadioProtocol({
+    const noFraming = validator.validateRadioProtocol({
       ...base,
-      readMemory: [{ send: ['0x01'], expect: { prefix: ['0x02'] }, framed: true }],
+      readMemory: [{ send: ['0x01'], expect: { prefix: ['0x02'] } }],
     });
-    expect(explicitFramed.valid).toBe(false);
-    expect(explicitFramed.errors).toContain('/readMemory/0/expect: prefix expect requires config-level framing');
+    expect(noFraming.valid).toBe(false);
+    expect(noFraming.errors).toContain('/readMemory/0/expect: prefix expect requires framing');
 
     const withConfig = validator.validateRadioProtocol({
       ...base,
@@ -161,7 +161,7 @@ describe('protocol schema semantic lint', () => {
     expect(withConfig.valid).toBe(true);
   });
 
-  it('allows prefix expect when read.framed is false', () => {
+  it('rejects prefix expect when read.framed is false', () => {
     const validator = new SchemaValidator();
     const result = validator.validateRadioProtocol({
       ...base,
@@ -178,10 +178,53 @@ describe('protocol schema semantic lint', () => {
       ],
     });
 
-    expect(result.valid).toBe(true);
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain('/readMemory/0/read/expect: prefix expect requires framing');
   });
 
-  it('rejects placeholders in layout const bytes, transform key, expect prefix and failWhen prefix', () => {
+  it('rejects read.ack, write.verify and onError prefix expect without framing', () => {
+    const validator = new SchemaValidator();
+    const readAck = validator.validateRadioProtocol({
+      ...base,
+      readMemory: [
+        {
+          read: {
+            segments: ['eeprom'],
+            send: ['0x1B'],
+            expect: ['$data'],
+            ack: { send: ['0x06'], expect: { prefix: ['0x06'] } },
+          },
+        },
+      ],
+    });
+    expect(readAck.valid).toBe(false);
+    expect(readAck.errors).toContain('/readMemory/0/read/ack/expect: prefix expect requires framing');
+
+    const writeVerify = validator.validateRadioProtocol({
+      ...base,
+      writeMemory: [
+        {
+          write: {
+            segments: ['eeprom'],
+            send: ['$data'],
+            expect: '0x06',
+            verify: { send: ['0x1B'], expect: { prefix: ['0x1C'] } },
+          },
+        },
+      ],
+    });
+    expect(writeVerify.valid).toBe(false);
+    expect(writeVerify.errors).toContain('/writeMemory/0/write/verify/expect: prefix expect requires framing');
+
+    const onError = validator.validateRadioProtocol({
+      ...base,
+      onError: { readMemory: [{ send: ['E'], expect: { prefix: ['0x06'] } }] },
+    });
+    expect(onError.valid).toBe(false);
+    expect(onError.errors).toContain('/onError/readMemory/0/expect: prefix expect requires framing');
+  });
+
+  it('rejects non-literal bytes in layout const, transform key, expect prefix and failWhen prefix', () => {
     const validator = new SchemaValidator();
     const result = validator.validateRadioProtocol({
       ...base,
@@ -204,9 +247,40 @@ describe('protocol schema semantic lint', () => {
     });
 
     expect(result.valid).toBe(false);
-    expect(result.errors).toContain('/framing/layout/0/bytes/0: layout const bytes must be literal, not placeholders');
-    expect(result.errors).toContain('/framing/transforms/0/key/0: transform key must be literal bytes, not placeholders');
-    expect(result.errors).toContain('/readMemory/0/expect/prefix/0: prefix expect must use literal bytes, not placeholders');
-    expect(result.errors).toContain('/readMemory/0/failWhen/0/prefix/0: prefix expect must use literal bytes, not placeholders');
+    expect(result.errors).toContain('/framing/layout/0/bytes/0: layout const bytes must be literal bytes');
+    expect(result.errors).toContain('/framing/transforms/0/key/0: transform key must be literal bytes');
+    expect(result.errors).toContain('/readMemory/0/expect/prefix/0: prefix expect must use literal bytes');
+    expect(result.errors).toContain('/readMemory/0/failWhen/0/prefix/0: failWhen prefix must be literal bytes');
+  });
+
+  it('rejects multi-character and out-of-range hex literals like the driver', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateRadioProtocol({
+      ...base,
+      framing: {
+        layout: [
+          { id: 'h', type: 'const', bytes: ['PR'] },
+          { id: 'len', type: 'length', size: 1, counts: ['p'] },
+          { id: 'p', type: 'payload' },
+        ],
+      },
+      readMemory: [{ send: ['0x14'], expect: { prefix: ['PR', '0x1FF'] } }],
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain('/framing/layout/0/bytes/0: layout const bytes must be literal bytes');
+    expect(result.errors).toContain('/readMemory/0/expect/prefix/0: prefix expect must use literal bytes');
+    expect(result.errors).toContain('/readMemory/0/expect/prefix/1: prefix expect must use literal bytes');
+  });
+
+  it('allows $var in onError when extracted earlier in readMemory', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateRadioProtocol({
+      ...base,
+      readMemory: [{ send: ['0x14'], expect: { bytes: 2 }, extract: { fw: { offset: 0, type: 'u8' } } }],
+      onError: { readMemory: [{ send: ['$var.fw'] }] },
+    });
+
+    expect(result.valid).toBe(true);
   });
 });

@@ -26,6 +26,7 @@ describe('protocol schema write safety', () => {
 
     const result = validator.validateRadioProtocol({
       ...base,
+      memoryConfig: { ...base.memoryConfig, chunkSize: 16 },
       writeMemory: [
         {
           write: {
@@ -40,7 +41,9 @@ describe('protocol schema write safety', () => {
     expect(result.valid).toBe(false);
     const protectErrors = result.errors?.filter((e) => e.startsWith('/writeMemory/0:')) ?? [];
     expect(protectErrors).toHaveLength(1);
-    expect(protectErrors[0]).toMatch(/chunk at 0x.{1,4} overlaps protected range 0xf30–0xf3f/);
+    expect(protectErrors[0]).toBe(
+      '/writeMemory/0: chunk at 0xf30 overlaps protected range 0xf30–0xf3f',
+    );
   });
 
   it('accepts write when skip covers the protected range', () => {

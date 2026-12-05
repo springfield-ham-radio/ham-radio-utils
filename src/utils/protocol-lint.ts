@@ -2,6 +2,8 @@ import type { ValidationResult } from './schema-validator.js';
 
 type JsonRecord = Record<string, unknown>;
 
+const HEX_BYTE = /^0x[0-9a-f]{1,2}$/i;
+
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -10,300 +12,144 @@ function pathError(path: string, message: string): string {
   return `${path}: ${message}`;
 }
 
-const VAR_PATTERN =
-  /^\$var\.[A-Za-z0-9_]+(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?$/;
-
-function framedEffective(explicit: unknown, hasConfigFraming: boolean): boolean {
-  if (explicit === false) {
+/** Matches driver `parseLiteralByte`: number 0–255, 0xHH hex, or one non-$ character. */
+function isLiteralByteToken(token: unknown): boolean {
+  if (typeof token === 'number') {
+    return token >= 0 && token <= 255;
+  }
+  if (typeof token !== 'string') {
     return false;
   }
-  if (explicit === true) {
+  if (HEX_BYTE.test(token)) {
     return true;
   }
-  return hasConfigFraming;
+  return token.length === 1 && !token.startsWith('$');
 }
 
-function substepFramed(explicit: unknown, parentFramed: boolean, hasConfigFraming: boolean): boolean {
-  if (!parentFramed) {
-    return false;
-  }
-  return framedEffective(explicit, hasConfigFraming);
+function fallbackFramed(primary: unknown, fallback: unknown): unknown {
+  return primary !== undefined ? primary : fallback;
 }
 
-function isPlaceholderToken(token: unknown): token is string {
-  return typeof token === 'string' && token.startsWith('$');
-}
-
-function collectLiteralByteTokens(value: unknown, into: string[]): void {
-  if (typeof value === 'string') {
-    into.push(value);
-    return;
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectLiteralByteTokens(item, into);
-    }
-  }
-}
-
-function collectStringTokens(value: unknown, into: string[]): void {
-  if (typeof value === 'string') {
-    into.push(value);
-    return;
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectStringTokens(item, into);
-    }
-    return;
-  }
-
-  if (!isRecord(value)) {
-    return;
-  }
-
-  for (const nested of Object.values(value)) {
-    collectStringTokens(nested, into);
-  }
-}
-
-function collectFailWhenPrefixTokens(step: unknown, into: string[]): void {
-  if (!isRecord(step) || !Array.isArray(step.failWhen)) {
-    return;
-  }
-
-  for (const rule of step.failWhen) {
-    if (isRecord(rule)) {
-      collectLiteralByteTokens(rule.prefix, into);
-    }
-  }
-}
-
-function tokensInStep(step: unknown): string[] {
-  const tokens: string[] = [];
-  if (!isRecord(step)) {
-    return tokens;
-  }
-
-  collectStringTokens(step.send, tokens);
-  collectStringTokens(step.expect, tokens);
-  collectFailWhenPrefixTokens(step, tokens);
-
-  if (isRecord(step.read)) {
-    collectStringTokens(step.read.send, tokens);
-    collectStringTokens(step.read.expect, tokens);
-    if (isRecord(step.read.ack)) {
-      collectStringTokens(step.read.ack.send, tokens);
-      collectStringTokens(step.read.ack.expect, tokens);
-    }
-    if (isRecord(step.read.verify)) {
-      collectStringTokens(step.read.verify.send, tokens);
-      collectStringTokens(step.read.verify.expect, tokens);
-    }
-  }
-
-  if (isRecord(step.write)) {
-    collectStringTokens(step.write.send, tokens);
-    collectStringTokens(step.write.expect, tokens);
-    if (isRecord(step.write.verify)) {
-      collectStringTokens(step.write.verify.send, tokens);
-      collectStringTokens(step.write.verify.expect, tokens);
-    }
-  }
-
-  return tokens;
+/** Driver PR 56: framed only when config has `framing` and effective `framed !== false`. */
+function runsFramed(hasConfigFraming: boolean, effectiveFramed: unknown): boolean {
+  return hasConfigFraming && effectiveFramed !== false;
 }
 
 function expectsPrefix(expect: unknown): boolean {
   return isRecord(expect) && 'prefix' in expect;
 }
 
-type PrefixSite = { path: string; runsFramed: boolean };
+function prefixArray(expect: unknown): unknown[] | undefined {
+  return isRecord(expect) && Array.isArray(expect.prefix) ? expect.prefix : undefined;
+}
 
-function pushPrefixSite(sites: PrefixSite[], path: string, expect: unknown, runsFramed: boolean): void {
-  if (expectsPrefix(expect)) {
-    sites.push({ path, runsFramed });
+type ByteSiteKind = 'layout-const' | 'transform-key' | 'expect-prefix' | 'failWhen-prefix';
+
+function lintByteTokens(tokens: unknown, path: string, kind: ByteSiteKind, errors: string[]): void {
+  if (!Array.isArray(tokens)) {
+    return;
+  }
+
+  const message =
+    kind === 'layout-const'
+      ? 'layout const bytes must be literal bytes'
+      : kind === 'transform-key'
+        ? 'transform key must be literal bytes'
+        : kind === 'failWhen-prefix'
+          ? 'failWhen prefix must be literal bytes'
+          : 'prefix expect must use literal bytes';
+
+  for (const [index, token] of tokens.entries()) {
+    if (!isLiteralByteToken(token)) {
+      errors.push(pathError(`${path}/${index}`, message));
+    }
   }
 }
 
-function prefixSitesInExchangeStep(step: unknown, path: string, hasConfigFraming: boolean): PrefixSite[] {
-  const sites: PrefixSite[] = [];
-  if (!isRecord(step)) {
-    return sites;
-  }
+type PrefixVisit = { expectPath: string; expect: unknown; framed: unknown };
 
-  pushPrefixSite(sites, `${path}/expect`, step.expect, framedEffective(step.framed, hasConfigFraming));
-  return sites;
+function prefixVisitsForExchange(step: JsonRecord, base: string): PrefixVisit[] {
+  return [{ expectPath: `${base}/expect`, expect: step.expect, framed: step.framed }];
 }
 
-function prefixSitesInReadWriteStep(step: unknown, path: string, hasConfigFraming: boolean): PrefixSite[] {
-  const sites: PrefixSite[] = [];
-  if (!isRecord(step)) {
-    return sites;
-  }
+function prefixVisitsForReadWrite(step: JsonRecord, base: string): PrefixVisit[] {
+  const visits: PrefixVisit[] = [];
 
   if (isRecord(step.read)) {
-    const readFramed = framedEffective(step.read.framed, hasConfigFraming);
-    pushPrefixSite(sites, `${path}/read/expect`, step.read.expect, readFramed);
-    if (isRecord(step.read.ack)) {
-      pushPrefixSite(
-        sites,
-        `${path}/read/ack/expect`,
-        step.read.ack.expect,
-        substepFramed(step.read.ack.framed, readFramed, hasConfigFraming),
-      );
-    }
-    if (isRecord(step.read.verify)) {
-      pushPrefixSite(
-        sites,
-        `${path}/read/verify/expect`,
-        step.read.verify.expect,
-        substepFramed(step.read.verify.framed, readFramed, hasConfigFraming),
-      );
+    const read = step.read;
+    visits.push({ expectPath: `${base}/read/expect`, expect: read.expect, framed: read.framed });
+    if (isRecord(read.ack)) {
+      visits.push({
+        expectPath: `${base}/read/ack/expect`,
+        expect: read.ack.expect,
+        framed: fallbackFramed(read.ack.framed, read.framed),
+      });
     }
   }
 
   if (isRecord(step.write)) {
-    const writeFramed = framedEffective(step.write.framed, hasConfigFraming);
-    pushPrefixSite(sites, `${path}/write/expect`, step.write.expect, writeFramed);
-    if (isRecord(step.write.verify)) {
-      pushPrefixSite(
-        sites,
-        `${path}/write/verify/expect`,
-        step.write.verify.expect,
-        substepFramed(step.write.verify.framed, writeFramed, hasConfigFraming),
-      );
+    const write = step.write;
+    visits.push({ expectPath: `${base}/write/expect`, expect: write.expect, framed: write.framed });
+    if (isRecord(write.verify)) {
+      visits.push({ expectPath: `${base}/write/verify/expect`, expect: write.verify.expect, framed: write.framed });
     }
   }
 
-  return sites;
+  return visits;
 }
 
-function lintPrefixExpectSites(config: JsonRecord, errors: string[]): void {
-  const hasConfigFraming = isRecord(config.framing);
-
-  const reportSites = (sites: PrefixSite[]): void => {
-    for (const site of sites) {
-      if (site.runsFramed && !hasConfigFraming) {
-        errors.push(pathError(site.path, 'prefix expect requires config-level framing'));
-      }
-    }
-  };
-
-  for (const phase of ['readMemory', 'writeMemory'] as const) {
-    const steps = Array.isArray(config[phase]) ? config[phase] : [];
-    for (const [stepIndex, step] of steps.entries()) {
-      const base = `/${phase}/${stepIndex}`;
-      const sites = isExchangeStep(step)
-        ? prefixSitesInExchangeStep(step, base, hasConfigFraming)
-        : prefixSitesInReadWriteStep(step, base, hasConfigFraming);
-      reportSites(sites);
-    }
-  }
-
-  const onError = config.onError;
-  if (!isRecord(onError)) {
+function lintPrefixAndLiteralSites(step: unknown, base: string, hasConfigFraming: boolean, errors: string[]): void {
+  if (!isRecord(step)) {
     return;
   }
 
-  for (const phase of ['readMemory', 'writeMemory'] as const) {
-    const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
-    for (const [stepIndex, step] of steps.entries()) {
-      reportSites(prefixSitesInExchangeStep(step, `/onError/${phase}/${stepIndex}`, hasConfigFraming));
+  const visits = isExchangeStep(step)
+    ? prefixVisitsForExchange(step, base)
+    : prefixVisitsForReadWrite(step, base);
+
+  for (const visit of visits) {
+    if (expectsPrefix(visit.expect)) {
+      if (!runsFramed(hasConfigFraming, visit.framed)) {
+        errors.push(pathError(visit.expectPath, 'prefix expect requires framing'));
+      }
+      lintByteTokens(prefixArray(visit.expect), `${visit.expectPath}/prefix`, 'expect-prefix', errors);
+    }
+  }
+
+  if (Array.isArray(step.failWhen)) {
+    for (const [ruleIndex, rule] of step.failWhen.entries()) {
+      if (isRecord(rule)) {
+        lintByteTokens(rule.prefix, `${base}/failWhen/${ruleIndex}/prefix`, 'failWhen-prefix', errors);
+      }
     }
   }
 }
 
-function lintLiteralOnlyByteSites(config: JsonRecord, errors: string[]): void {
+function walkProtocolSteps(config: JsonRecord, errors: string[]): void {
   const hasConfigFraming = isRecord(config.framing);
-  const framing = hasConfigFraming ? config.framing : undefined;
 
-  if (isRecord(framing) && Array.isArray(framing.layout)) {
-    for (const [index, field] of framing.layout.entries()) {
-      if (!isRecord(field) || field.type !== 'const' || !Array.isArray(field.bytes)) {
-        continue;
+  if (isRecord(config.framing)) {
+    const framing = config.framing;
+    if (Array.isArray(framing.layout)) {
+      for (const [index, field] of framing.layout.entries()) {
+        if (isRecord(field) && field.type === 'const' && Array.isArray(field.bytes)) {
+          lintByteTokens(field.bytes, `/framing/layout/${index}/bytes`, 'layout-const', errors);
+        }
       }
-      for (const [tokenIndex, token] of field.bytes.entries()) {
-        if (isPlaceholderToken(token)) {
-          errors.push(
-            pathError(`/framing/layout/${index}/bytes/${tokenIndex}`, 'layout const bytes must be literal, not placeholders'),
-          );
+    }
+    if (Array.isArray(framing.transforms)) {
+      for (const [index, transform] of framing.transforms.entries()) {
+        if (isRecord(transform) && Array.isArray(transform.key)) {
+          lintByteTokens(transform.key, `/framing/transforms/${index}/key`, 'transform-key', errors);
         }
       }
     }
   }
-
-  if (isRecord(framing) && Array.isArray(framing.transforms)) {
-    for (const [index, transform] of framing.transforms.entries()) {
-      if (!isRecord(transform) || !Array.isArray(transform.key)) {
-        continue;
-      }
-      for (const [tokenIndex, token] of transform.key.entries()) {
-        if (isPlaceholderToken(token)) {
-          errors.push(
-            pathError(`/framing/transforms/${index}/key/${tokenIndex}`, 'transform key must be literal bytes, not placeholders'),
-          );
-        }
-      }
-    }
-  }
-
-  const lintPrefixArray = (tokens: unknown, path: string): void => {
-    if (!Array.isArray(tokens)) {
-      return;
-    }
-    for (const [tokenIndex, token] of tokens.entries()) {
-      if (isPlaceholderToken(token)) {
-        errors.push(pathError(`${path}/${tokenIndex}`, 'prefix expect must use literal bytes, not placeholders'));
-      }
-    }
-  };
-
-  const lintStepPrefixAndFailWhen = (step: unknown, base: string): void => {
-    if (!isRecord(step)) {
-      return;
-    }
-
-    if (expectsPrefix(step.expect) && isRecord(step.expect)) {
-      lintPrefixArray(step.expect.prefix, `${base}/expect/prefix`);
-    }
-
-    if (Array.isArray(step.failWhen)) {
-      for (const [ruleIndex, rule] of step.failWhen.entries()) {
-        if (isRecord(rule)) {
-          lintPrefixArray(rule.prefix, `${base}/failWhen/${ruleIndex}/prefix`);
-        }
-      }
-    }
-
-    if (isRecord(step.read)) {
-      if (expectsPrefix(step.read.expect) && isRecord(step.read.expect)) {
-        lintPrefixArray(step.read.expect.prefix, `${base}/read/expect/prefix`);
-      }
-      if (isRecord(step.read.ack) && expectsPrefix(step.read.ack.expect) && isRecord(step.read.ack.expect)) {
-        lintPrefixArray(step.read.ack.expect.prefix, `${base}/read/ack/expect/prefix`);
-      }
-      if (isRecord(step.read.verify) && expectsPrefix(step.read.verify.expect) && isRecord(step.read.verify.expect)) {
-        lintPrefixArray(step.read.verify.expect.prefix, `${base}/read/verify/expect/prefix`);
-      }
-    }
-
-    if (isRecord(step.write)) {
-      if (expectsPrefix(step.write.expect) && isRecord(step.write.expect)) {
-        lintPrefixArray(step.write.expect.prefix, `${base}/write/expect/prefix`);
-      }
-      if (isRecord(step.write.verify) && expectsPrefix(step.write.verify.expect) && isRecord(step.write.verify.expect)) {
-        lintPrefixArray(step.write.verify.expect.prefix, `${base}/write/verify/expect/prefix`);
-      }
-    }
-  };
 
   for (const phase of ['readMemory', 'writeMemory'] as const) {
     const steps = Array.isArray(config[phase]) ? config[phase] : [];
     for (const [stepIndex, step] of steps.entries()) {
-      lintStepPrefixAndFailWhen(step, `/${phase}/${stepIndex}`);
+      lintPrefixAndLiteralSites(step, `/${phase}/${stepIndex}`, hasConfigFraming, errors);
     }
   }
 
@@ -312,7 +158,7 @@ function lintLiteralOnlyByteSites(config: JsonRecord, errors: string[]): void {
     for (const phase of ['readMemory', 'writeMemory'] as const) {
       const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
       for (const [stepIndex, step] of steps.entries()) {
-        lintStepPrefixAndFailWhen(step, `/onError/${phase}/${stepIndex}`);
+        lintPrefixAndLiteralSites(step, `/onError/${phase}/${stepIndex}`, hasConfigFraming, errors);
       }
     }
   }
@@ -342,6 +188,32 @@ function extractNamesFromExchange(step: unknown): string[] {
   }
 
   return Object.keys(step.extract);
+}
+
+function collectStepStrings(step: unknown, into: string[]): void {
+  if (!isRecord(step)) {
+    return;
+  }
+
+  const pushStrings = (value: unknown): void => {
+    if (typeof value === 'string') {
+      into.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string') {
+          into.push(item);
+        }
+      }
+    }
+  };
+
+  pushStrings(step.send);
+  if (isRecord(step.read)) {
+    pushStrings(step.read.send);
+  }
+  if (isRecord(step.write)) {
+    pushStrings(step.write.send);
+  }
 }
 
 function lintFraming(framing: unknown, errors: string[]): void {
@@ -466,7 +338,6 @@ function lintWriteSafety(config: JsonRecord, errors: string[]): void {
 
   const segments = memoryConfig.segments as JsonRecord;
   const protect = Array.isArray(memoryConfig.protect) ? memoryConfig.protect : [];
-
   const writeMemory = Array.isArray(config.writeMemory) ? config.writeMemory : [];
 
   for (const [stepIndex, step] of writeMemory.entries()) {
@@ -585,40 +456,80 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
   }
 }
 
-function lintTokensInStep(
-  step: unknown,
-  path: string,
-  extracted: Set<string>,
-  hasSession: boolean,
-  errors: string[],
-): void {
-  const tokens = tokensInStep(step);
+function tokensInStep(step: unknown): string[] {
+  const tokens: string[] = [];
+  if (!isRecord(step)) {
+    return tokens;
+  }
 
-  for (const token of tokens) {
-    if (token === '$session' && !hasSession) {
-      errors.push(pathError(path, '$session requires session config'));
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      tokens.push(value);
+      return;
     }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collect(item);
+      }
+      return;
+    }
+    if (isRecord(value)) {
+      for (const nested of Object.values(value)) {
+        collect(nested);
+      }
+    }
+  };
 
-    if (VAR_PATTERN.test(token) || token.startsWith('$var.')) {
-      const varName = token.slice('$var.'.length).split(':')[0] ?? '';
-      if (!extracted.has(varName)) {
-        errors.push(pathError(path, `$var.${varName} used before extract`));
+  collect(step.send);
+  collect(step.expect);
+  if (Array.isArray(step.failWhen)) {
+    for (const rule of step.failWhen) {
+      if (isRecord(rule)) {
+        collect(rule.prefix);
       }
     }
   }
+
+  if (isRecord(step.read)) {
+    collect(step.read.send);
+    collect(step.read.expect);
+    if (isRecord(step.read.ack)) {
+      collect(step.read.ack.send);
+      collect(step.read.ack.expect);
+    }
+  }
+
+  if (isRecord(step.write)) {
+    collect(step.write.send);
+    collect(step.write.expect);
+    if (isRecord(step.write.verify)) {
+      collect(step.write.verify.send);
+      collect(step.write.verify.expect);
+    }
+  }
+
+  return tokens;
 }
 
-function lintPhaseTokens(
-  config: JsonRecord,
-  phase: 'readMemory' | 'writeMemory',
-  errors: string[],
-): void {
+function lintPhaseTokens(config: JsonRecord, phase: 'readMemory' | 'writeMemory', errors: string[]): void {
   const hasSession = isRecord(config.session);
   const extracted = new Set<string>();
   const steps = Array.isArray(config[phase]) ? config[phase] : [];
 
   for (const [stepIndex, step] of steps.entries()) {
-    lintTokensInStep(step, `/${phase}/${stepIndex}`, extracted, hasSession, errors);
+    const path = `/${phase}/${stepIndex}`;
+    for (const token of tokensInStep(step)) {
+      if (token === '$session' && !hasSession) {
+        errors.push(pathError(path, '$session requires session config'));
+      }
+
+      if (token.startsWith('$var.')) {
+        const varName = token.slice('$var.'.length).split(':')[0] ?? '';
+        if (!extracted.has(varName)) {
+          errors.push(pathError(path, `$var.${varName} used before extract`));
+        }
+      }
+    }
 
     if (isExchangeStep(step)) {
       for (const name of extractNamesFromExchange(step)) {
@@ -628,8 +539,11 @@ function lintPhaseTokens(
   }
 }
 
-function lintOnErrorTokens(config: JsonRecord, errors: string[]): void {
-  const hasSession = isRecord(config.session);
+function lintOnErrorSession(config: JsonRecord, errors: string[]): void {
+  if (isRecord(config.session)) {
+    return;
+  }
+
   const onError = config.onError;
   if (!isRecord(onError)) {
     return;
@@ -638,7 +552,12 @@ function lintOnErrorTokens(config: JsonRecord, errors: string[]): void {
   for (const phase of ['readMemory', 'writeMemory'] as const) {
     const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
     for (const [stepIndex, step] of steps.entries()) {
-      lintTokensInStep(step, `/onError/${phase}/${stepIndex}`, new Set(), hasSession, errors);
+      const path = `/onError/${phase}/${stepIndex}`;
+      const tokens: string[] = [];
+      collectStepStrings(step, tokens);
+      if (tokens.includes('$session')) {
+        errors.push(pathError(path, '$session requires session config'));
+      }
     }
   }
 }
@@ -657,11 +576,10 @@ export function protocolLintErrors(config: unknown): ValidationResult {
     lintFraming(config.framing, errors);
   }
 
-  lintLiteralOnlyByteSites(config, errors);
-  lintPrefixExpectSites(config, errors);
+  walkProtocolSteps(config, errors);
   lintPhaseTokens(config, 'readMemory', errors);
   lintPhaseTokens(config, 'writeMemory', errors);
-  lintOnErrorTokens(config, errors);
+  lintOnErrorSession(config, errors);
   lintFirmwareAndExtract(config, errors);
   lintWriteSafety(config, errors);
 
