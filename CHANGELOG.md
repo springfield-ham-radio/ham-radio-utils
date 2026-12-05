@@ -1,3 +1,9 @@
+## [4.24.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.23.1...v4.24.0) (2026-12-05)
+
+### Features
+
+* **framing:** move protocol frame codec from ham-radio-driver ([#58](https://github.com/springfield-ham-radio/ham-radio-utils/issues/58)) ([0cdfd6c](https://github.com/springfield-ham-radio/ham-radio-utils/commit/0cdfd6c9e977f16b3ba6e33d3df5269d57cc477b))
+
 ## [4.23.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.23.0...v4.23.1) (2026-12-05)
 
 ### Bug Fixes
