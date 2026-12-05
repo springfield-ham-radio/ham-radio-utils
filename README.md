@@ -1,6 +1,10 @@
 # ham-radio-utils
 
-Shared utilities for HamBench: memory-map codec, band plan, Callook license-class mapping, schema validation, and test helpers.
+Shared utilities for HamBench: memory-map codec, band plan, Callook license-class mapping, schema validation, protocol framing codec, and test helpers.
+
+## Framing
+
+Pure protocol framing helpers moved from ham-radio-driver (ADR 0014): checksum presets, frame encode/decode (`createFrameCodec`), XOR transforms, typed placeholders, literal byte tokens, and reply `extract` slicing. Import them from the package root like the memory-map codec.
 
 Docs: [HamBench developer docs](https://springfield-ham-radio.github.io/ham-radio-docs/developer/) · [License lookup](https://springfield-ham-radio.github.io/ham-radio-docs/developer/license-lookup.html) · [Build a beta driver](https://springfield-ham-radio.github.io/ham-radio-docs/developer/beta-driver.html)
 
