@@ -3,6 +3,8 @@ import {
   type RadioChannel,
   type RadioMemoryConfig,
   type RadioMemoryMap,
+  type RadioMemoryMapSplitToneSideBinding,
+  type RadioMemoryMapSplitTones,
   type RadioMemoryMapToneValue,
   type RadioProgram,
   type RadioProgrammedChannel,
@@ -51,6 +53,105 @@ function isNoneTone(tone: RadioTone | undefined): boolean {
 
 function structHasField(struct: { fields: { id: string }[] } | undefined, fieldId: string): boolean {
   return Boolean(struct?.fields.some((field) => field.id === fieldId));
+}
+
+function splitToneModes(splitTones: RadioMemoryMapSplitTones): {
+  noneMode: number;
+  ctcssMode: number;
+  dcsMode: number;
+  reverseDcsMode: number;
+} {
+  return {
+    noneMode: splitTones.noneMode ?? 0,
+    ctcssMode: splitTones.ctcssMode ?? 1,
+    dcsMode: splitTones.dcsMode ?? 2,
+    reverseDcsMode: splitTones.reverseDcsMode ?? 3,
+  };
+}
+
+/**
+ * Decode per-side tone mode and code index into a {@link RadioMemoryMapToneValue}.
+ */
+export function decodeSplitTone(
+  record: Record<string, RadioSettingValue>,
+  side: RadioMemoryMapSplitToneSideBinding,
+  splitTones: RadioMemoryMapSplitTones,
+): RadioMemoryMapToneValue {
+  const { noneMode, ctcssMode, dcsMode, reverseDcsMode } = splitToneModes(splitTones);
+
+  const modeRaw = record[side.mode];
+  const codeRaw = record[side.code];
+
+  if (typeof modeRaw !== 'number' || typeof codeRaw !== 'number' || !Number.isInteger(codeRaw) || codeRaw < 0) {
+    return { mode: 'none' };
+  }
+
+  if (modeRaw === noneMode) {
+    return { mode: 'none' };
+  }
+
+  if (modeRaw === ctcssMode) {
+    const tenths = splitTones.ctcss[codeRaw];
+    if (tenths === undefined) {
+      return { mode: 'none' };
+    }
+
+    return { mode: 'ctcss', value: tenths };
+  }
+
+  if (modeRaw === dcsMode) {
+    const code = splitTones.dcs[codeRaw];
+    if (code === undefined) {
+      return { mode: 'none' };
+    }
+
+    return { mode: 'dcs', code, polarity: 'N' };
+  }
+
+  if (modeRaw === reverseDcsMode) {
+    const code = splitTones.dcs[codeRaw];
+    if (code === undefined) {
+      return { mode: 'none' };
+    }
+
+    return { mode: 'dcs', code, polarity: 'R' };
+  }
+
+  return { mode: 'none' };
+}
+
+/**
+ * Encode a {@link RadioMemoryMapToneValue} into EEPROM tone mode and code index.
+ */
+export function encodeSplitTone(
+  tone: RadioMemoryMapToneValue,
+  splitTones: RadioMemoryMapSplitTones,
+): { mode: number; code: number } {
+  const { noneMode, ctcssMode, dcsMode, reverseDcsMode } = splitToneModes(splitTones);
+
+  if (tone.mode === 'none') {
+    return { mode: noneMode, code: 0 };
+  }
+
+  if (tone.mode === 'ctcss') {
+    const index = splitTones.ctcss.indexOf(tone.value);
+    if (index < 0) {
+      return { mode: noneMode, code: 0 };
+    }
+
+    return { mode: ctcssMode, code: index };
+  }
+
+  const index = splitTones.dcs.indexOf(tone.code);
+  if (index < 0) {
+    return { mode: noneMode, code: 0 };
+  }
+
+  if (tone.polarity === 'R') {
+    return { mode: reverseDcsMode, code: index };
+  }
+
+  return { mode: dcsMode, code: index };
 }
 
 function transmitFrequencyFromRecord(record: Record<string, RadioSettingValue>, bindings: NonNullable<RadioMemoryMap['channelBindings']>): number {
@@ -186,6 +287,15 @@ export function bindingsToChannels(
     nameField,
   ]);
 
+  const splitTones = bindings.splitTones;
+
+  if (splitTones) {
+    boundFieldIds.add(splitTones.receive.mode);
+    boundFieldIds.add(splitTones.receive.code);
+    boundFieldIds.add(splitTones.transmit.mode);
+    boundFieldIds.add(splitTones.transmit.code);
+  }
+
   const channels: RadioProgrammedChannel[] = [];
 
   for (let index = 0; index < recordItems.length; index += 1) {
@@ -207,7 +317,12 @@ export function bindingsToChannels(
 
     const receiveFrequency = Number(record[bindings.receiveFrequency] ?? 0);
     const transmitFrequency = transmitFrequencyFromRecord(record, bindings);
-    const tones = applyKenwoodToneMode(record, bindings);
+    const tones = splitTones
+      ? {
+          receiveTone: toneToRadioTone(decodeSplitTone(record, splitTones.receive, splitTones)),
+          transmitTone: toneToRadioTone(decodeSplitTone(record, splitTones.transmit, splitTones)),
+        }
+      : applyKenwoodToneMode(record, bindings);
 
     const channelSettings: RadioSettings = {};
 
@@ -351,19 +466,31 @@ export function programToChannelSettings(memoryMap: RadioMemoryMap, program: Rad
 
     const usesOffset =
       'duplex' in channelSettings || extrasStruct || structHasField(recordsStruct, 'duplex');
+    const splitTones = bindings.splitTones;
     const usesKenwoodToneBits =
-      'tone_mode' in channelSettings ||
-      'ctcss_mode' in channelSettings ||
-      extrasStruct ||
-      structHasField(recordsStruct, 'tone_mode') ||
-      structHasField(recordsStruct, 'ctcss_mode');
+      !splitTones &&
+      ('tone_mode' in channelSettings ||
+        'ctcss_mode' in channelSettings ||
+        extrasStruct ||
+        structHasField(recordsStruct, 'tone_mode') ||
+        structHasField(recordsStruct, 'ctcss_mode'));
 
     const record: Record<string, RadioSettingValue> = {
       [bindings.receiveFrequency]: receiveFrequency,
       [bindings.transmitFrequency]: usesOffset ? offset : transmitFrequency,
-      [bindings.receiveTone]: radioToneToMapTone(channel.receiveTone),
-      [bindings.transmitTone]: radioToneToMapTone(channel.transmitTone),
     };
+
+    if (splitTones) {
+      const receiveEncoded = encodeSplitTone(radioToneToMapTone(channel.receiveTone), splitTones);
+      const transmitEncoded = encodeSplitTone(radioToneToMapTone(channel.transmitTone), splitTones);
+      record[splitTones.receive.mode] = receiveEncoded.mode;
+      record[splitTones.receive.code] = receiveEncoded.code;
+      record[splitTones.transmit.mode] = transmitEncoded.mode;
+      record[splitTones.transmit.code] = transmitEncoded.code;
+    } else {
+      record[bindings.receiveTone] = radioToneToMapTone(channel.receiveTone);
+      record[bindings.transmitTone] = radioToneToMapTone(channel.transmitTone);
+    }
 
     if (usesOffset) {
       record.duplex = typeof channelSettings.duplex === 'string' ? channelSettings.duplex : duplex;

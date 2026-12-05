@@ -359,3 +359,217 @@ describe('memory-map schema groups', () => {
     expect(validator.validateMemoryMap(field({ extra: true })).valid).toBe(false);
   });
 });
+
+describe('memory-map schema integer value scale', () => {
+  const validator = new SchemaValidator();
+  const baseStruct = {
+    structs: [
+      {
+        id: 'channels',
+        seek: 0,
+        fields: [
+          {
+            id: 'rxFreq',
+            type: 'u32',
+            value: { kind: 'integer', min: 0, max: 999_999_999 },
+          },
+        ],
+      },
+    ],
+  };
+
+  it('accepts positive numeric scale on integer value kind', () => {
+    for (const scale of [10, 0.5]) {
+      const map = {
+        ...baseStruct,
+        structs: [
+          {
+            ...baseStruct.structs[0],
+            fields: [
+              {
+                ...baseStruct.structs[0].fields[0],
+                value: { kind: 'integer', min: 0, scale },
+              },
+            ],
+          },
+        ],
+      };
+      const result = validator.validateMemoryMap(map);
+      expect(result.valid, result.errors?.join('; ')).toBe(true);
+    }
+  });
+
+  it('rejects invalid integer scale and unknown integer value keys', () => {
+    const field = (value: Record<string, unknown>) => ({
+      structs: [
+        {
+          id: 'channels',
+          seek: 0,
+          fields: [{ id: 'rxFreq', type: 'u32', value: { kind: 'integer', min: 0, ...value } }],
+        },
+      ],
+    });
+
+    expect(validator.validateMemoryMap(field({ scale: 0 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ scale: -1 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ scale: '10' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(field({ extra: true })).valid).toBe(false);
+  });
+});
+
+describe('memory-map schema splitTones bindings', () => {
+  const validator = new SchemaValidator();
+  const splitTones = {
+    receive: { mode: 'rxToneType', code: 'rxToneCode' },
+    transmit: { mode: 'txToneType', code: 'txToneCode' },
+    ctcss: [670, 693, 719],
+    dcs: [23, 25, 26],
+  };
+  const baseMap = {
+    structs: [
+      {
+        id: 'channels',
+        seek: 0,
+        fields: [{ id: 'rxFreq', type: 'u32', value: { kind: 'integer', scale: 10 } }],
+      },
+    ],
+    channelBindings: {
+      records: 'channels',
+      receiveFrequency: 'rxFreq',
+      transmitFrequency: 'txFreq',
+      receiveTone: 'rxToneCode',
+      transmitTone: 'txToneCode',
+      splitTones,
+    },
+  };
+
+  it('accepts splitTones with optional mode overrides', () => {
+    expect(validator.validateMemoryMap(baseMap).valid, 'splitTones without overrides').toBe(true);
+
+    const result = validator.validateMemoryMap({
+      ...baseMap,
+      channelBindings: {
+        ...baseMap.channelBindings,
+        splitTones: {
+          ...splitTones,
+          noneMode: 0,
+          ctcssMode: 1,
+          dcsMode: 2,
+          reverseDcsMode: 3,
+        },
+      },
+    });
+    expect(result.valid, result.errors?.join('; ')).toBe(true);
+  });
+
+  it('rejects missing splitTones parts, invalid modes, and unknown keys', () => {
+    const withoutReceive = { ...splitTones };
+    delete (withoutReceive as { receive?: unknown }).receive;
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: { ...baseMap.channelBindings, splitTones: withoutReceive },
+      }).valid,
+    ).toBe(false);
+
+    const withoutDcs = { ...splitTones };
+    delete (withoutDcs as { dcs?: unknown }).dcs;
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: { ...baseMap.channelBindings, splitTones: withoutDcs },
+      }).valid,
+    ).toBe(false);
+
+    for (const key of ['transmit', 'ctcss'] as const) {
+      const without = { ...splitTones };
+      delete (without as Record<string, unknown>)[key];
+      expect(
+        validator.validateMemoryMap({
+          ...baseMap,
+          channelBindings: { ...baseMap.channelBindings, splitTones: without },
+        }).valid,
+      ).toBe(false);
+    }
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, ctcss: [88.5] },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, ctcssMode: 1.5 },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, dcs: [] },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: {
+            ...splitTones,
+            receive: { mode: '', code: 'rxToneCode' },
+          },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, noneMode: -1 },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, receive: { mode: 'rxToneType', code: 'rxToneCode', extra: true } },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: {
+          ...baseMap.channelBindings,
+          splitTones: { ...splitTones, unknown: true },
+        },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validator.validateMemoryMap({
+        ...baseMap,
+        channelBindings: { ...baseMap.channelBindings, unknownBinding: true },
+      }).valid,
+    ).toBe(false);
+  });
+});

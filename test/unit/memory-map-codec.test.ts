@@ -385,6 +385,59 @@ describe('decodeMemoryMap / encodeMemoryMap', () => {
   });
 });
 
+describe('integer scale', () => {
+  const memoryConfig: RadioMemoryConfig = {
+    chunkSize: 256,
+    addressSize: 2,
+    addressEndianness: 'big',
+    segments: {
+      image: { startAddress: 0, endAddress: 255 },
+    },
+  };
+
+  const map: RadioMemoryMap = {
+    structs: [
+      {
+        id: 'channel',
+        seek: 0,
+        fields: [{ id: 'rxFreq', type: 'u32', value: { kind: 'integer', scale: 10, min: 0 } }],
+      },
+    ],
+  };
+
+  it('decodes scaled u32 from little-endian raw words', () => {
+    const contents = new Uint8Array(16);
+    contents[0] = 0x60;
+    contents[1] = 0x92;
+    contents[2] = 0xdf;
+    contents[3] = 0x00;
+
+    const decoded = decodeMemoryMap(map, contents, memoryConfig);
+    expect(decoded.channel).toEqual({ rxFreq: 146_520_000 });
+  });
+
+  it('round-trips scaled integers with rounding on encode', () => {
+    const contents = new Uint8Array(16).fill(0xff);
+    encodeMemoryMap(map, { channel: { rxFreq: 146_520_000 } }, contents, memoryConfig);
+    expect(contents[0]).toBe(0x60);
+    expect(contents[1]).toBe(0x92);
+    expect(contents[2]).toBe(0xdf);
+    expect(contents[3]).toBe(0x00);
+
+    encodeMemoryMap(map, { channel: { rxFreq: 146_520_004 } }, contents, memoryConfig);
+    expect(contents[0]).toBe(0x60);
+    expect(contents[1]).toBe(0x92);
+    expect(contents[2]).toBe(0xdf);
+    expect(contents[3]).toBe(0x00);
+
+    encodeMemoryMap(map, { channel: { rxFreq: 146_520_006 } }, contents, memoryConfig);
+    expect(contents[0]).toBe(0x61);
+    expect(contents[1]).toBe(0x92);
+    expect(contents[2]).toBe(0xdf);
+    expect(contents[3]).toBe(0x00);
+  });
+});
+
 describe('u32 and grouped stride', () => {
   const memoryConfig: RadioMemoryConfig = {
     chunkSize: 256,

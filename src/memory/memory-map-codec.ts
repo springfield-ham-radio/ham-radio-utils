@@ -177,8 +177,10 @@ function decodeRawValue(kind: RadioMemoryMapValueKind | undefined, raw: number |
   }
 
   switch (kind.kind) {
-    case 'integer':
-      return decodeInteger(raw);
+    case 'integer': {
+      const scale = kind.scale ?? 1;
+      return decodeInteger(raw) * scale;
+    }
     case 'boolean':
       return (typeof raw === 'number' ? raw : raw[0]) !== 0;
     case 'enum': {
@@ -301,7 +303,8 @@ function encodeRawValue(
 
   switch (kind.kind) {
     case 'integer': {
-      return encodeInteger(value, byteLength);
+      const scale = kind.scale ?? 1;
+      return encodeInteger(typeof value === 'number' ? Math.round(value / scale) : value, byteLength);
     }
     case 'boolean': {
       bytes[0] = value ? 1 : 0;
