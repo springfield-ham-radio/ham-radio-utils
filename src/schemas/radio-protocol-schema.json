@@ -310,7 +310,7 @@
         },
         {
           "type": "string",
-          "pattern": "^\\$var\\.[A-Za-z0-9_]+(:u8|u16le|u16be|u24le|u24be|u32le|u32be)?$"
+          "pattern": "^\\$var\\.[A-Za-z0-9_]+(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?$"
         }
       ]
     },

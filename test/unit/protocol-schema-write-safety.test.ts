@@ -21,7 +21,7 @@ const base = {
 };
 
 describe('protocol schema write safety', () => {
-  it('rejects write plan overlapping protect', () => {
+  it('rejects write plan overlapping protect with one error per range', () => {
     const validator = new SchemaValidator();
 
     const result = validator.validateRadioProtocol({
@@ -32,17 +32,44 @@ describe('protocol schema write safety', () => {
             segments: ['channels'],
             send: ['0x1D', '$data'],
             expect: ['0x1E'],
-            alignment: 8,
           },
         },
       ],
     });
 
     expect(result.valid).toBe(false);
-    expect(result.errors?.some((e) => e.includes('protect'))).toBe(true);
+    const protectErrors = result.errors?.filter((e) => e.startsWith('/writeMemory/0:')) ?? [];
+    expect(protectErrors).toHaveLength(1);
+    expect(protectErrors[0]).toMatch(/chunk at 0x.{1,4} overlaps protected range 0xf30–0xf3f/);
   });
 
-  it('rejects segment span not multiple of alignment', () => {
+  it('accepts write when skip covers the protected range', () => {
+    const validator = new SchemaValidator();
+
+    const result = validator.validateRadioProtocol({
+      ...base,
+      memoryConfig: {
+        ...base.memoryConfig,
+        chunkSize: 16,
+        segments: { all: { startAddress: 0, endAddress: 0x1fff } },
+        protect: [{ startAddress: 0x1e00, endAddress: 0x1fff, reason: 'cal' }],
+      },
+      writeMemory: [
+        {
+          write: {
+            segments: ['all'],
+            send: ['0x1D', '$data'],
+            expect: ['0x1E'],
+            skip: [{ startAddress: 0x1e00, endAddress: 0x1fff }],
+          },
+        },
+      ],
+    });
+
+    expect(result.valid).toBe(true);
+  });
+
+  it('rejects non-skipped chunk violating alignment', () => {
     const validator = new SchemaValidator();
 
     const result = validator.validateRadioProtocol({
@@ -50,6 +77,7 @@ describe('protocol schema write safety', () => {
       memoryConfig: {
         ...base.memoryConfig,
         protect: [],
+        chunkSize: 16,
         segments: { data: { startAddress: 0, endAddress: 80 } },
       },
       writeMemory: [
@@ -65,5 +93,6 @@ describe('protocol schema write safety', () => {
     });
 
     expect(result.valid).toBe(false);
+    expect(result.errors).toContain('/writeMemory/0/write: chunk at 0x50 length 1 violates alignment 8');
   });
 });

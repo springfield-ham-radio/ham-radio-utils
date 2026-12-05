@@ -39,6 +39,9 @@ describe('protocol schema firmware gate', () => {
     });
 
     expect(missing.valid).toBe(false);
+    expect(missing.errors).toContain(
+      '/readMemory: firmware.variable firmwareVersion must be extracted by an exchange before the first memory step',
+    );
 
     const ok = validator.validateRadioProtocol({
       ...minimal,
@@ -60,8 +63,8 @@ describe('protocol schema firmware gate', () => {
       framing: {
         layout: [
           { id: 'h', type: 'const', bytes: ['0xAB'] },
+          { id: 'len', type: 'length', size: 1, counts: ['p'] },
           { id: 'p', type: 'payload' },
-          { id: 'e', type: 'const', bytes: ['0xCD'] },
         ],
       },
     });
@@ -89,5 +92,6 @@ describe('protocol schema firmware gate', () => {
     });
 
     expect(result.valid).toBe(false);
+    expect(result.errors).toContain('/firmware/match/regex: semver match requires a (?<version>...) named group');
   });
 });

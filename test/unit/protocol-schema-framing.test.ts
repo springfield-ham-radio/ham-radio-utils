@@ -59,18 +59,18 @@ describe('protocol schema framing', () => {
       ...minimal,
       framing: {
         layout: [
+          { id: 'len', type: 'length', size: 1, counts: ['a'] },
           { id: 'a', type: 'payload' },
           { id: 'b', type: 'payload' },
-          { id: 'end', type: 'const', bytes: ['0x00'] },
         ],
       },
     });
 
     expect(result.valid).toBe(false);
-    expect(result.errors?.some((e) => e.includes('payload'))).toBe(true);
+    expect(result.errors).toContain('/framing/layout: expected exactly one payload field, found 2');
   });
 
-  it('rejects extract on read ack (protocol exchange step)', () => {
+  it('rejects extract on read ack at schema layer', () => {
     const validator = new SchemaValidator();
 
     const result = validator.validateRadioProtocol({
@@ -92,5 +92,6 @@ describe('protocol schema framing', () => {
     });
 
     expect(result.valid).toBe(false);
+    expect(result.errors?.some((e) => e.includes('/readMemory/0/read/ack'))).toBe(true);
   });
 });

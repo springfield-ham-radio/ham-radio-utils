@@ -17,6 +17,14 @@ const minimal = {
   settingsSchema: { channelSchema: {}, model: 'test-radio', settingsSchema: {} },
 };
 
+const framingWithLength = {
+  layout: [
+    { id: 'h', type: 'const', bytes: ['0xAB'] },
+    { id: 'len', type: 'length', size: 1, counts: ['p'] },
+    { id: 'p', type: 'payload' },
+  ],
+};
+
 describe('protocol schema typed tokens', () => {
   it('accepts typed length and address placeholders', () => {
     const validator = new SchemaValidator();
@@ -37,19 +45,42 @@ describe('protocol schema typed tokens', () => {
     expect(result.valid).toBe(true);
   });
 
-  it('rejects invalid placeholder via lint', () => {
+  it('accepts typed $var suffix u16le after extract', () => {
+    const validator = new SchemaValidator();
+
+    const result = validator.validateRadioProtocol({
+      ...minimal,
+      framing: framingWithLength,
+      readMemory: [
+        {
+          send: ['0x14'],
+          expect: { bytes: 8 },
+          extract: { fw: { offset: 0, type: 'u16le' } },
+        },
+        { send: ['$var.fw:u16le'], expect: '0x06' },
+      ],
+    });
+
+    expect(result.valid).toBe(true);
+  });
+
+  it('rejects invalid $length type suffix at schema layer', () => {
     const validator = new SchemaValidator();
 
     const result = validator.validateRadioProtocol({
       ...minimal,
       readMemory: [
         {
-          send: ['$length:u12'],
-          expect: '0x06',
+          read: {
+            segments: ['eeprom'],
+            send: ['$length:u12'],
+            expect: ['$data'],
+          },
         },
       ],
     });
 
     expect(result.valid).toBe(false);
+    expect(result.errors?.some((e) => e.includes('/readMemory/0/read/send/0'))).toBe(true);
   });
 });

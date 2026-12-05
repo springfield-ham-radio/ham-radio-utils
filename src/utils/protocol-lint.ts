@@ -10,20 +10,42 @@ function pathError(path: string, message: string): string {
   return `${path}: ${message}`;
 }
 
-const PRESET_ALGORITHMS = new Set([
-  'crc16-xmodem',
-  'crc16-ibm-3740',
-  'crc16-kermit',
-  'crc16-modbus',
-  'crc16-arc',
-  'crc8-smbus',
-  'sum8',
-  'xor8',
-]);
+const VAR_PATTERN =
+  /^\$var\.[A-Za-z0-9_]+(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?$/;
 
-const PLACEHOLDER_PATTERN =
-  /^\$(address|block|chunkSize|length)(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?([+-][0-9]+)?$/;
-const VAR_PATTERN = /^\$var\.[A-Za-z0-9_]+(:u8|u16le|u16be|u24le|u24be|u32le|u32be)?$/;
+function framedEffective(explicit: unknown, hasConfigFraming: boolean): boolean {
+  if (explicit === false) {
+    return false;
+  }
+  if (explicit === true) {
+    return true;
+  }
+  return hasConfigFraming;
+}
+
+function substepFramed(explicit: unknown, parentFramed: boolean, hasConfigFraming: boolean): boolean {
+  if (!parentFramed) {
+    return false;
+  }
+  return framedEffective(explicit, hasConfigFraming);
+}
+
+function isPlaceholderToken(token: unknown): token is string {
+  return typeof token === 'string' && token.startsWith('$');
+}
+
+function collectLiteralByteTokens(value: unknown, into: string[]): void {
+  if (typeof value === 'string') {
+    into.push(value);
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectLiteralByteTokens(item, into);
+    }
+  }
+}
 
 function collectStringTokens(value: unknown, into: string[]): void {
   if (typeof value === 'string') {
@@ -47,6 +69,18 @@ function collectStringTokens(value: unknown, into: string[]): void {
   }
 }
 
+function collectFailWhenPrefixTokens(step: unknown, into: string[]): void {
+  if (!isRecord(step) || !Array.isArray(step.failWhen)) {
+    return;
+  }
+
+  for (const rule of step.failWhen) {
+    if (isRecord(rule)) {
+      collectLiteralByteTokens(rule.prefix, into);
+    }
+  }
+}
+
 function tokensInStep(step: unknown): string[] {
   const tokens: string[] = [];
   if (!isRecord(step)) {
@@ -55,19 +89,28 @@ function tokensInStep(step: unknown): string[] {
 
   collectStringTokens(step.send, tokens);
   collectStringTokens(step.expect, tokens);
-  collectStringTokens(step.failWhen, tokens);
+  collectFailWhenPrefixTokens(step, tokens);
 
   if (isRecord(step.read)) {
     collectStringTokens(step.read.send, tokens);
     collectStringTokens(step.read.expect, tokens);
-    collectStringTokens(step.read.ack, tokens);
-    collectStringTokens(step.read.verify, tokens);
+    if (isRecord(step.read.ack)) {
+      collectStringTokens(step.read.ack.send, tokens);
+      collectStringTokens(step.read.ack.expect, tokens);
+    }
+    if (isRecord(step.read.verify)) {
+      collectStringTokens(step.read.verify.send, tokens);
+      collectStringTokens(step.read.verify.expect, tokens);
+    }
   }
 
   if (isRecord(step.write)) {
     collectStringTokens(step.write.send, tokens);
     collectStringTokens(step.write.expect, tokens);
-    collectStringTokens(step.write.verify, tokens);
+    if (isRecord(step.write.verify)) {
+      collectStringTokens(step.write.verify.send, tokens);
+      collectStringTokens(step.write.verify.expect, tokens);
+    }
   }
 
   return tokens;
@@ -77,24 +120,202 @@ function expectsPrefix(expect: unknown): boolean {
   return isRecord(expect) && 'prefix' in expect;
 }
 
-function stepUsesPrefixExpect(step: unknown): boolean {
+type PrefixSite = { path: string; runsFramed: boolean };
+
+function pushPrefixSite(sites: PrefixSite[], path: string, expect: unknown, runsFramed: boolean): void {
+  if (expectsPrefix(expect)) {
+    sites.push({ path, runsFramed });
+  }
+}
+
+function prefixSitesInExchangeStep(step: unknown, path: string, hasConfigFraming: boolean): PrefixSite[] {
+  const sites: PrefixSite[] = [];
   if (!isRecord(step)) {
-    return false;
+    return sites;
   }
 
-  if (expectsPrefix(step.expect)) {
-    return true;
+  pushPrefixSite(sites, `${path}/expect`, step.expect, framedEffective(step.framed, hasConfigFraming));
+  return sites;
+}
+
+function prefixSitesInReadWriteStep(step: unknown, path: string, hasConfigFraming: boolean): PrefixSite[] {
+  const sites: PrefixSite[] = [];
+  if (!isRecord(step)) {
+    return sites;
   }
 
-  if (isRecord(step.read) && expectsPrefix(step.read.expect)) {
-    return true;
+  if (isRecord(step.read)) {
+    const readFramed = framedEffective(step.read.framed, hasConfigFraming);
+    pushPrefixSite(sites, `${path}/read/expect`, step.read.expect, readFramed);
+    if (isRecord(step.read.ack)) {
+      pushPrefixSite(
+        sites,
+        `${path}/read/ack/expect`,
+        step.read.ack.expect,
+        substepFramed(step.read.ack.framed, readFramed, hasConfigFraming),
+      );
+    }
+    if (isRecord(step.read.verify)) {
+      pushPrefixSite(
+        sites,
+        `${path}/read/verify/expect`,
+        step.read.verify.expect,
+        substepFramed(step.read.verify.framed, readFramed, hasConfigFraming),
+      );
+    }
   }
 
-  if (isRecord(step.write) && expectsPrefix(step.write.expect)) {
-    return true;
+  if (isRecord(step.write)) {
+    const writeFramed = framedEffective(step.write.framed, hasConfigFraming);
+    pushPrefixSite(sites, `${path}/write/expect`, step.write.expect, writeFramed);
+    if (isRecord(step.write.verify)) {
+      pushPrefixSite(
+        sites,
+        `${path}/write/verify/expect`,
+        step.write.verify.expect,
+        substepFramed(step.write.verify.framed, writeFramed, hasConfigFraming),
+      );
+    }
   }
 
-  return false;
+  return sites;
+}
+
+function lintPrefixExpectSites(config: JsonRecord, errors: string[]): void {
+  const hasConfigFraming = isRecord(config.framing);
+
+  const reportSites = (sites: PrefixSite[]): void => {
+    for (const site of sites) {
+      if (site.runsFramed && !hasConfigFraming) {
+        errors.push(pathError(site.path, 'prefix expect requires config-level framing'));
+      }
+    }
+  };
+
+  for (const phase of ['readMemory', 'writeMemory'] as const) {
+    const steps = Array.isArray(config[phase]) ? config[phase] : [];
+    for (const [stepIndex, step] of steps.entries()) {
+      const base = `/${phase}/${stepIndex}`;
+      const sites = isExchangeStep(step)
+        ? prefixSitesInExchangeStep(step, base, hasConfigFraming)
+        : prefixSitesInReadWriteStep(step, base, hasConfigFraming);
+      reportSites(sites);
+    }
+  }
+
+  const onError = config.onError;
+  if (!isRecord(onError)) {
+    return;
+  }
+
+  for (const phase of ['readMemory', 'writeMemory'] as const) {
+    const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
+    for (const [stepIndex, step] of steps.entries()) {
+      reportSites(prefixSitesInExchangeStep(step, `/onError/${phase}/${stepIndex}`, hasConfigFraming));
+    }
+  }
+}
+
+function lintLiteralOnlyByteSites(config: JsonRecord, errors: string[]): void {
+  const hasConfigFraming = isRecord(config.framing);
+  const framing = hasConfigFraming ? config.framing : undefined;
+
+  if (isRecord(framing) && Array.isArray(framing.layout)) {
+    for (const [index, field] of framing.layout.entries()) {
+      if (!isRecord(field) || field.type !== 'const' || !Array.isArray(field.bytes)) {
+        continue;
+      }
+      for (const [tokenIndex, token] of field.bytes.entries()) {
+        if (isPlaceholderToken(token)) {
+          errors.push(
+            pathError(`/framing/layout/${index}/bytes/${tokenIndex}`, 'layout const bytes must be literal, not placeholders'),
+          );
+        }
+      }
+    }
+  }
+
+  if (isRecord(framing) && Array.isArray(framing.transforms)) {
+    for (const [index, transform] of framing.transforms.entries()) {
+      if (!isRecord(transform) || !Array.isArray(transform.key)) {
+        continue;
+      }
+      for (const [tokenIndex, token] of transform.key.entries()) {
+        if (isPlaceholderToken(token)) {
+          errors.push(
+            pathError(`/framing/transforms/${index}/key/${tokenIndex}`, 'transform key must be literal bytes, not placeholders'),
+          );
+        }
+      }
+    }
+  }
+
+  const lintPrefixArray = (tokens: unknown, path: string): void => {
+    if (!Array.isArray(tokens)) {
+      return;
+    }
+    for (const [tokenIndex, token] of tokens.entries()) {
+      if (isPlaceholderToken(token)) {
+        errors.push(pathError(`${path}/${tokenIndex}`, 'prefix expect must use literal bytes, not placeholders'));
+      }
+    }
+  };
+
+  const lintStepPrefixAndFailWhen = (step: unknown, base: string): void => {
+    if (!isRecord(step)) {
+      return;
+    }
+
+    if (expectsPrefix(step.expect) && isRecord(step.expect)) {
+      lintPrefixArray(step.expect.prefix, `${base}/expect/prefix`);
+    }
+
+    if (Array.isArray(step.failWhen)) {
+      for (const [ruleIndex, rule] of step.failWhen.entries()) {
+        if (isRecord(rule)) {
+          lintPrefixArray(rule.prefix, `${base}/failWhen/${ruleIndex}/prefix`);
+        }
+      }
+    }
+
+    if (isRecord(step.read)) {
+      if (expectsPrefix(step.read.expect) && isRecord(step.read.expect)) {
+        lintPrefixArray(step.read.expect.prefix, `${base}/read/expect/prefix`);
+      }
+      if (isRecord(step.read.ack) && expectsPrefix(step.read.ack.expect) && isRecord(step.read.ack.expect)) {
+        lintPrefixArray(step.read.ack.expect.prefix, `${base}/read/ack/expect/prefix`);
+      }
+      if (isRecord(step.read.verify) && expectsPrefix(step.read.verify.expect) && isRecord(step.read.verify.expect)) {
+        lintPrefixArray(step.read.verify.expect.prefix, `${base}/read/verify/expect/prefix`);
+      }
+    }
+
+    if (isRecord(step.write)) {
+      if (expectsPrefix(step.write.expect) && isRecord(step.write.expect)) {
+        lintPrefixArray(step.write.expect.prefix, `${base}/write/expect/prefix`);
+      }
+      if (isRecord(step.write.verify) && expectsPrefix(step.write.verify.expect) && isRecord(step.write.verify.expect)) {
+        lintPrefixArray(step.write.verify.expect.prefix, `${base}/write/verify/expect/prefix`);
+      }
+    }
+  };
+
+  for (const phase of ['readMemory', 'writeMemory'] as const) {
+    const steps = Array.isArray(config[phase]) ? config[phase] : [];
+    for (const [stepIndex, step] of steps.entries()) {
+      lintStepPrefixAndFailWhen(step, `/${phase}/${stepIndex}`);
+    }
+  }
+
+  const onError = config.onError;
+  if (isRecord(onError)) {
+    for (const phase of ['readMemory', 'writeMemory'] as const) {
+      const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
+      for (const [stepIndex, step] of steps.entries()) {
+        lintStepPrefixAndFailWhen(step, `/onError/${phase}/${stepIndex}`);
+      }
+    }
+  }
 }
 
 function isMemoryStep(step: unknown): boolean {
@@ -123,7 +344,7 @@ function extractNamesFromExchange(step: unknown): string[] {
   return Object.keys(step.extract);
 }
 
-function lintFraming(framing: unknown, errors: string[], warnings: string[]): void {
+function lintFraming(framing: unknown, errors: string[]): void {
   if (!isRecord(framing) || !Array.isArray(framing.layout)) {
     return;
   }
@@ -160,32 +381,6 @@ function lintFraming(framing: unknown, errors: string[], warnings: string[]): vo
     if (field.type === 'length') {
       hasLength = true;
     }
-
-    if (field.type === 'checksum' && isRecord(field.algorithm)) {
-      if ('crc' in field.algorithm && isRecord(field.algorithm.crc)) {
-        const width = field.algorithm.crc.width;
-        if (typeof width === 'number' && width % 8 !== 0) {
-          errors.push(pathError(`/framing/layout/${index}/algorithm/crc/width`, 'width must be a multiple of 8'));
-        }
-      } else if ('sum8' in field.algorithm) {
-        // ok
-      } else if (typeof field.algorithm === 'string' && !PRESET_ALGORITHMS.has(field.algorithm)) {
-        errors.push(pathError(`/framing/layout/${index}/algorithm`, `unknown preset ${field.algorithm}`));
-      }
-    }
-
-    if (field.type === 'checksum' && typeof field.algorithm === 'string' && !PRESET_ALGORITHMS.has(field.algorithm)) {
-      errors.push(pathError(`/framing/layout/${index}/algorithm`, `unknown preset ${field.algorithm}`));
-    }
-
-    if (Array.isArray(field.covers)) {
-      for (const coverId of field.covers) {
-        if (typeof coverId === 'string' && !ids.has(coverId) && field.type === 'checksum') {
-          // covers may reference fields defined later in layout order during lint - collect all ids first pass
-        }
-      }
-    }
-
   }
 
   for (const [index, field] of layout.entries()) {
@@ -204,6 +399,10 @@ function lintFraming(framing: unknown, errors: string[], warnings: string[]): vo
     errors.push(pathError('/framing/layout', `expected exactly one payload field, found ${payloadCount}`));
   }
 
+  if (!hasLength) {
+    errors.push(pathError('/framing/layout', 'layout must include a length field'));
+  }
+
   for (const [index, field] of layout.entries()) {
     if (!isRecord(field) || !Array.isArray(field.covers)) {
       continue;
@@ -213,15 +412,6 @@ function lintFraming(framing: unknown, errors: string[], warnings: string[]): vo
       if (typeof coverId === 'string' && !allIds.has(coverId)) {
         errors.push(pathError(`/framing/layout/${index}/covers`, `unknown field id ${coverId}`));
       }
-    }
-  }
-
-  if (!hasLength) {
-    const last = layout[layout.length - 1];
-    if (!isRecord(last) || last.type !== 'const') {
-      errors.push(
-        pathError('/framing/layout', 'layout without length must end with a const field or use framed expect sizing'),
-      );
     }
   }
 
@@ -238,12 +428,34 @@ function lintFraming(framing: unknown, errors: string[], warnings: string[]): vo
       }
     }
   }
-
-  void warnings;
 }
 
 function rangesOverlap(startA: number, endA: number, startB: number, endB: number): boolean {
   return startA <= endB && startB <= endA;
+}
+
+type SkipRange = { startAddress: number; endAddress: number };
+
+function isChunkSkipped(address: number, chunkEnd: number, skip: SkipRange[] | undefined): boolean {
+  if (!skip?.length) {
+    return false;
+  }
+
+  return skip.some((range) => rangesOverlap(address, chunkEnd, range.startAddress, range.endAddress));
+}
+
+function parseSkipRanges(write: JsonRecord): SkipRange[] {
+  if (!Array.isArray(write.skip)) {
+    return [];
+  }
+
+  const ranges: SkipRange[] = [];
+  for (const range of write.skip) {
+    if (isRecord(range) && typeof range.startAddress === 'number' && typeof range.endAddress === 'number') {
+      ranges.push({ startAddress: range.startAddress, endAddress: range.endAddress });
+    }
+  }
+  return ranges;
 }
 
 function lintWriteSafety(config: JsonRecord, errors: string[]): void {
@@ -267,6 +479,8 @@ function lintWriteSafety(config: JsonRecord, errors: string[]): void {
       typeof write.chunkSize === 'number' ? write.chunkSize : typeof memoryConfig.chunkSize === 'number' ? memoryConfig.chunkSize : 0;
     const alignment = typeof write.alignment === 'number' ? write.alignment : undefined;
     const segmentNames = Array.isArray(write.segments) ? write.segments : [];
+    const skip = parseSkipRanges(write);
+    const reportedProtect = new Set<number>();
 
     for (const segmentName of segmentNames) {
       if (typeof segmentName !== 'string') {
@@ -280,19 +494,12 @@ function lintWriteSafety(config: JsonRecord, errors: string[]): void {
 
       const { startAddress, endAddress } = segment;
 
-      if (alignment !== undefined && alignment > 1) {
-        if (startAddress % alignment !== 0 || (endAddress - startAddress + 1) % alignment !== 0) {
-          errors.push(
-            pathError(
-              `/writeMemory/${stepIndex}/write/segments`,
-              `segment ${segmentName} span must be a multiple of alignment ${alignment}`,
-            ),
-          );
-        }
-      }
-
       for (let address = startAddress; address <= endAddress; address += chunkSize) {
         const chunkEnd = Math.min(address + chunkSize - 1, endAddress);
+
+        if (isChunkSkipped(address, chunkEnd, skip)) {
+          continue;
+        }
 
         if (alignment !== undefined && alignment > 1) {
           const length = chunkEnd - address + 1;
@@ -311,11 +518,16 @@ function lintWriteSafety(config: JsonRecord, errors: string[]): void {
             continue;
           }
 
+          if (reportedProtect.has(protectIndex)) {
+            continue;
+          }
+
           if (rangesOverlap(address, chunkEnd, range.startAddress, range.endAddress)) {
+            reportedProtect.add(protectIndex);
             errors.push(
               pathError(
-                `/memoryConfig/protect/${protectIndex}`,
-                `write plan touches protected range 0x${range.startAddress.toString(16)}–0x${range.endAddress.toString(16)}`,
+                `/writeMemory/${stepIndex}`,
+                `chunk at 0x${address.toString(16)} overlaps protected range 0x${range.startAddress.toString(16)}–0x${range.endAddress.toString(16)}`,
               ),
             );
           }
@@ -339,24 +551,18 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
     }
   }
 
-  if (isRecord(firmware.onMismatch) && firmware.onMismatch.write !== undefined && firmware.onMismatch.write !== 'refuse') {
-    errors.push(pathError('/firmware/onMismatch/write', 'only refuse is allowed for write'));
-  }
-
   for (const phase of ['readMemory', 'writeMemory'] as const) {
     const steps = Array.isArray(config[phase]) ? config[phase] : [];
     if (steps.length === 0) {
       continue;
     }
 
-    const extractedBeforeMemory = new Set<string>();
     let sawMemoryStep = false;
     let variableExtracted = false;
 
     for (const step of steps) {
       if (!sawMemoryStep && isExchangeStep(step)) {
         for (const name of extractNamesFromExchange(step)) {
-          extractedBeforeMemory.add(name);
           if (name === variable) {
             variableExtracted = true;
           }
@@ -379,6 +585,29 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
   }
 }
 
+function lintTokensInStep(
+  step: unknown,
+  path: string,
+  extracted: Set<string>,
+  hasSession: boolean,
+  errors: string[],
+): void {
+  const tokens = tokensInStep(step);
+
+  for (const token of tokens) {
+    if (token === '$session' && !hasSession) {
+      errors.push(pathError(path, '$session requires session config'));
+    }
+
+    if (VAR_PATTERN.test(token) || token.startsWith('$var.')) {
+      const varName = token.slice('$var.'.length).split(':')[0] ?? '';
+      if (!extracted.has(varName)) {
+        errors.push(pathError(path, `$var.${varName} used before extract`));
+      }
+    }
+  }
+}
+
 function lintPhaseTokens(
   config: JsonRecord,
   phase: 'readMemory' | 'writeMemory',
@@ -389,70 +618,27 @@ function lintPhaseTokens(
   const steps = Array.isArray(config[phase]) ? config[phase] : [];
 
   for (const [stepIndex, step] of steps.entries()) {
+    lintTokensInStep(step, `/${phase}/${stepIndex}`, extracted, hasSession, errors);
+
     if (isExchangeStep(step)) {
       for (const name of extractNamesFromExchange(step)) {
         extracted.add(name);
       }
     }
-
-    const tokens = tokensInStep(step);
-
-    for (const token of tokens) {
-      if (token === '$session' && !hasSession) {
-        errors.push(pathError(`/${phase}/${stepIndex}`, '$session requires session config'));
-      }
-
-      if (VAR_PATTERN.test(token) || token.startsWith('$var.')) {
-        const varName = token.slice('$var.'.length).split(':')[0] ?? '';
-        if (!extracted.has(varName)) {
-          errors.push(pathError(`/${phase}/${stepIndex}`, `$var.${varName} used before extract`));
-        }
-      }
-
-      if (token.startsWith('$') && token !== '$data' && token !== '$session' && !token.startsWith('$var.')) {
-        if (!PLACEHOLDER_PATTERN.test(token)) {
-          errors.push(pathError(`/${phase}/${stepIndex}`, `invalid placeholder ${token}`));
-        }
-      }
-    }
-
-    const framedConfig = isRecord(config.framing);
-    const stepFramed = isRecord(step)
-      ? step.framed === true ||
-        (isRecord(step.read) && step.read.framed === true) ||
-        (isRecord(step.write) && step.write.framed === true) ||
-        (step.framed !== false && framedConfig)
-      : false;
-
-    if (stepUsesPrefixExpect(step) && !stepFramed) {
-      errors.push(pathError(`/${phase}/${stepIndex}`, 'prefix expect requires framing'));
-    }
   }
 }
 
-function lintTokensAndSession(config: JsonRecord, errors: string[], warnings: string[]): void {
-  lintPhaseTokens(config, 'readMemory', errors);
-  lintPhaseTokens(config, 'writeMemory', errors);
-
-  if (!isRecord(config.session) || typeof config.session.idleTimeoutMs !== 'number') {
+function lintOnErrorTokens(config: JsonRecord, errors: string[]): void {
+  const hasSession = isRecord(config.session);
+  const onError = config.onError;
+  if (!isRecord(onError)) {
     return;
   }
 
-  const idle = config.session.idleTimeoutMs;
-  const steps = [...(Array.isArray(config.readMemory) ? config.readMemory : []), ...(Array.isArray(config.writeMemory) ? config.writeMemory : [])];
-
-  for (const step of steps) {
-    if (!isRecord(step) || !isRecord(step.retry) || typeof step.retry.attempts !== 'number') {
-      continue;
-    }
-
-    const attempts = step.retry.attempts;
-    const delayMs = typeof step.retry.delayMs === 'number' ? step.retry.delayMs : 0;
-    const timeout = typeof step.timeout === 'number' ? step.timeout : 5000;
-    const budget = attempts * (timeout + delayMs);
-
-    if (budget > idle) {
-      warnings.push(`retry budget ${budget}ms may exceed session.idleTimeoutMs ${idle}ms`);
+  for (const phase of ['readMemory', 'writeMemory'] as const) {
+    const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
+    for (const [stepIndex, step] of steps.entries()) {
+      lintTokensInStep(step, `/onError/${phase}/${stepIndex}`, new Set(), hasSession, errors);
     }
   }
 }
@@ -462,17 +648,20 @@ function lintTokensAndSession(config: JsonRecord, errors: string[], warnings: st
  */
 export function protocolLintErrors(config: unknown): ValidationResult {
   const errors: string[] = [];
-  const warnings: string[] = [];
 
   if (!isRecord(config)) {
     return { valid: false, errors: ['root: config must be an object'] };
   }
 
   if (isRecord(config.framing)) {
-    lintFraming(config.framing, errors, warnings);
+    lintFraming(config.framing, errors);
   }
 
-  lintTokensAndSession(config, errors, warnings);
+  lintLiteralOnlyByteSites(config, errors);
+  lintPrefixExpectSites(config, errors);
+  lintPhaseTokens(config, 'readMemory', errors);
+  lintPhaseTokens(config, 'writeMemory', errors);
+  lintOnErrorTokens(config, errors);
   lintFirmwareAndExtract(config, errors);
   lintWriteSafety(config, errors);
 
@@ -480,6 +669,5 @@ export function protocolLintErrors(config: unknown): ValidationResult {
     return { valid: false, errors };
   }
 
-  void warnings;
   return { valid: true };
 }
