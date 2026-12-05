@@ -1,3 +1,9 @@
+## [4.25.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.24.0...v4.25.0) (2026-12-05)
+
+### Features
+
+* **memory-map:** decode scaled integers and split tone fields ([#59](https://github.com/springfield-ham-radio/ham-radio-utils/issues/59)) ([bba46e5](https://github.com/springfield-ham-radio/ham-radio-utils/commit/bba46e53f0fff74adec590bedd3e69bef706da35))
+
 ## [4.24.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.23.1...v4.24.0) (2026-12-05)
 
 ### Features
