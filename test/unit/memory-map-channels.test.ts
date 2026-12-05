@@ -8,7 +8,9 @@ import {
 } from '@springfield/ham-radio-api';
 import {
   decodeRadioProgram,
+  decodeSplitTone,
   encodeRadioProgram,
+  encodeSplitTone,
 } from '../../src/memory/memory-map-channels.js';
 
 const memoryConfig: RadioMemoryConfig = {
@@ -320,5 +322,184 @@ describe('Kenwood TM-D710 chmap band extras', () => {
 
     expect(contents[0]).toBe(5);
     expect(contents[1]).toBe(0);
+  });
+});
+
+describe('UV-K5 split tone fields', () => {
+  const ctcssList = [670, 885, 1000];
+  const dcsList = [23, 25, 26];
+  const splitTones = {
+    receive: { mode: 'rxToneType', code: 'rxToneCode' },
+    transmit: { mode: 'txToneType', code: 'txToneCode' },
+    ctcss: ctcssList,
+    dcs: dcsList,
+  };
+  const uvk5Map: RadioMemoryMap = {
+    channelBindings: {
+      records: 'channels',
+      receiveFrequency: 'rxFreq',
+      transmitFrequency: 'offset',
+      receiveTone: 'rxToneCode',
+      transmitTone: 'txToneCode',
+      splitTones,
+    },
+    structs: [
+      {
+        id: 'channels',
+        seek: 0,
+        count: 2,
+        stride: 16,
+        emptyWhen: { equals: 0xff },
+        fields: [
+          { id: 'rxFreq', type: 'u32', value: { kind: 'integer', scale: 10, min: 0 } },
+          { id: 'offset', type: 'u32', value: { kind: 'integer', scale: 10, min: 0 } },
+          { id: 'rxToneCode', type: 'u8', value: { kind: 'integer', min: 0 } },
+          { id: 'txToneCode', type: 'u8', value: { kind: 'integer', min: 0 } },
+          { id: 'txToneType', type: 'bits', width: 4, value: { kind: 'integer' } },
+          { id: 'rxToneType', type: 'bits', width: 4, value: { kind: 'integer' } },
+          { id: '_pad', type: 'bits', width: 4, reserved: true },
+          { id: 'duplex', type: 'bits', width: 4, value: { kind: 'enum', values: ['', '+', '-'] } },
+        ],
+      },
+    ],
+  };
+  const uvk5Memory: RadioMemoryConfig = {
+    chunkSize: 16,
+    addressSize: 2,
+    addressEndianness: 'little',
+    segments: {
+      image: { startAddress: 0, endAddress: 31 },
+    },
+  };
+
+  function channelRecordBytes(options: {
+    rxMode: number;
+    rxCode: number;
+    txMode: number;
+    txCode: number;
+  }): Uint8Array {
+    const contents = new Uint8Array(32).fill(0xff);
+    contents[0] = 0x60;
+    contents[1] = 0x92;
+    contents[2] = 0xdf;
+    contents[3] = 0x00;
+    contents[4] = 0;
+    contents[5] = 0;
+    contents[6] = 0;
+    contents[7] = 0;
+    contents[8] = options.rxCode;
+    contents[9] = options.txCode;
+    contents[10] = ((options.txMode & 0x0f) << 4) | (options.rxMode & 0x0f);
+    contents[11] = 0;
+    return contents;
+  }
+
+  it('round-trips 146.520 MHz with CTCSS receive and DCS transmit tones', () => {
+    const contents = channelRecordBytes({ rxMode: 1, rxCode: 1, txMode: 2, txCode: 0 });
+    const decoded = decodeRadioProgram(uvk5Map, contents, uvk5Memory);
+
+    expect(decoded.channels).toHaveLength(1);
+    const channel = decoded.channels[0].radioChannel;
+    expect(typeof channel).toBe('object');
+
+    if (typeof channel === 'object') {
+      expect(channel.receiveFrequency).toBe(146_520_000);
+      expect(channel.transmitFrequency).toBe(146_520_000);
+      expect(channel.receiveTone).toEqual({ tone: 885, type: RadioToneType.CTCSS });
+      expect(channel.transmitTone).toEqual({ tone: 23, type: RadioToneType.DCS });
+    }
+
+    expect(decoded.channels[0].settings?.rxToneType).toBeUndefined();
+    expect(decoded.channels[0].settings?.rxToneCode).toBeUndefined();
+
+    const roundTrip = new Uint8Array(contents);
+    encodeRadioProgram(
+      uvk5Map,
+      {
+        channels: decoded.channels,
+        settings: {},
+      },
+      roundTrip,
+      uvk5Memory,
+    );
+
+    expect(roundTrip.slice(0, 16)).toEqual(contents.slice(0, 16));
+  });
+
+  it('decodes tone modes 0 through 3 on receive and transmit sides', () => {
+    const expectations: Array<{
+      mode: number;
+      code: number;
+      tone: { tone: number; type: RadioToneType };
+    }> = [
+      { mode: 0, code: 0, tone: { tone: 0, type: RadioToneType.CTCSS } },
+      { mode: 1, code: 1, tone: { tone: 885, type: RadioToneType.CTCSS } },
+      { mode: 2, code: 0, tone: { tone: 23, type: RadioToneType.DCS } },
+      { mode: 3, code: 0, tone: { tone: 23, type: RadioToneType.DCS } },
+    ];
+
+    for (const rx of expectations) {
+      for (const tx of expectations) {
+        const contents = channelRecordBytes({
+          rxMode: rx.mode,
+          rxCode: rx.code,
+          txMode: tx.mode,
+          txCode: tx.code,
+        });
+        const decoded = decodeRadioProgram(uvk5Map, contents, uvk5Memory);
+        const channel = decoded.channels[0].radioChannel;
+
+        if (typeof channel !== 'object') {
+          throw new Error('expected object channel');
+        }
+
+        expect(channel.receiveTone).toEqual(rx.tone);
+        expect(channel.transmitTone).toEqual(tx.tone);
+
+        const encoded = new Uint8Array(contents);
+        encodeRadioProgram(uvk5Map, { channels: decoded.channels, settings: {} }, encoded, uvk5Memory);
+        const expectedRxMode = rx.mode === 3 ? 2 : rx.mode;
+        const expectedTxMode = tx.mode === 3 ? 2 : tx.mode;
+        expect(encoded[8]).toBe(rx.code);
+        expect(encoded[9]).toBe(tx.code);
+        expect(encoded[10]).toBe(((expectedTxMode & 0x0f) << 4) | (expectedRxMode & 0x0f));
+      }
+    }
+  });
+
+  it('decodes reverse DCS polarity before RadioTone binding', () => {
+    const record = { rxToneType: 3, rxToneCode: 0 };
+    expect(decodeSplitTone(record, splitTones.receive, splitTones)).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'R',
+    });
+    expect(encodeSplitTone({ mode: 'dcs', code: 23, polarity: 'R' }, splitTones)).toEqual({
+      mode: 3,
+      code: 0,
+    });
+  });
+
+  it('honors custom mode constants and rejects unknown modes and out-of-range codes', () => {
+    const customSplit = {
+      ...splitTones,
+      noneMode: 10,
+      ctcssMode: 11,
+      dcsMode: 12,
+      reverseDcsMode: 13,
+    };
+    expect(
+      decodeSplitTone({ rxToneType: 11, rxToneCode: 1 }, splitTones.receive, customSplit),
+    ).toEqual({ mode: 'ctcss', value: 885 });
+
+    expect(decodeSplitTone({ rxToneType: 7, rxToneCode: 0 }, splitTones.receive, splitTones)).toEqual({ mode: 'none' });
+    expect(decodeSplitTone({ rxToneType: 1, rxToneCode: 255 }, splitTones.receive, splitTones)).toEqual({
+      mode: 'none',
+    });
+    expect(decodeSplitTone({ rxToneType: 2, rxToneCode: 200 }, splitTones.receive, splitTones)).toEqual({
+      mode: 'none',
+    });
+
+    expect(encodeSplitTone({ mode: 'ctcss', value: 9999 }, splitTones)).toEqual({ mode: 0, code: 0 });
   });
 });
