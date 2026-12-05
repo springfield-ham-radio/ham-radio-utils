@@ -3,6 +3,7 @@ import addFormats from 'ajv-formats';
 import { memoryMapSpecialsConsistencyErrors } from '../memory/memory-map-specials.js';
 import radioProtocolSchema from '../schemas/radio-protocol-schema.json' with { type: 'json' };
 import radioMemoryMapSchema from '../schemas/radio-memory-map-schema.json' with { type: 'json' };
+import { protocolLintErrors } from './protocol-lint.js';
 
 export interface ValidationResult {
   valid: boolean;
@@ -33,15 +34,16 @@ export class SchemaValidator {
     }
 
     const baudRateErrors = baudRateMembershipErrors(config);
-
-    if (baudRateErrors.length === 0) {
-      return schemaResult;
+    if (baudRateErrors.length > 0) {
+      return { valid: false, errors: baudRateErrors };
     }
 
-    return {
-      valid: false,
-      errors: baudRateErrors,
-    };
+    const lintResult = protocolLintErrors(config);
+    if (!lintResult.valid) {
+      return lintResult;
+    }
+
+    return schemaResult;
   }
 
   validateMemoryMap(memoryMap: unknown): ValidationResult {
