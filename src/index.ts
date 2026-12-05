@@ -18,6 +18,15 @@ export * from './utils/to-hex-words.js';
 export * from './utils/ui-logger.js';
 export * from './utils/ui-logger-factory.js';
 
+export * from './framing/index.js';
+export * from './framing/checksums.js';
+export * from './framing/transforms.js';
+export * from './framing/frame-codec.js';
+export * from './framing/placeholders.js';
+export * from './framing/byte-tokens.js';
+export * from './framing/extract.js';
+export * from './framing/errors.js';
+
 export {
   BETA_COUNTER_PATTERN,
   BETA_VERSION_PATTERN,
