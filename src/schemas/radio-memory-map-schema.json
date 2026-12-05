@@ -62,9 +62,42 @@
         "receiveTone": { "type": "string", "minLength": 1 },
         "transmitTone": { "type": "string", "minLength": 1 },
         "extras": { "type": "string", "minLength": 1 },
-        "specials": { "$ref": "#/definitions/channelBindingsSpecials" }
+        "specials": { "$ref": "#/definitions/channelBindingsSpecials" },
+        "splitTones": { "$ref": "#/definitions/channelBindingsSplitTones" }
       },
       "additionalProperties": false
+    },
+    "channelBindingsSplitToneSide": {
+      "type": "object",
+      "required": ["mode", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "minLength": 1 },
+        "code": { "type": "string", "minLength": 1 }
+      }
+    },
+    "channelBindingsSplitTones": {
+      "type": "object",
+      "required": ["receive", "transmit", "ctcss", "dcs"],
+      "additionalProperties": false,
+      "properties": {
+        "receive": { "$ref": "#/definitions/channelBindingsSplitToneSide" },
+        "transmit": { "$ref": "#/definitions/channelBindingsSplitToneSide" },
+        "ctcss": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer" }
+        },
+        "dcs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer" }
+        },
+        "noneMode": { "type": "integer", "minimum": 0 },
+        "ctcssMode": { "type": "integer", "minimum": 0 },
+        "dcsMode": { "type": "integer", "minimum": 0 },
+        "reverseDcsMode": { "type": "integer", "minimum": 0 }
+      }
     },
     "channelBindingsSpecials": {
       "type": "object",
@@ -175,7 +208,12 @@
           "properties": {
             "kind": { "const": "integer" },
             "min": { "type": "number" },
-            "max": { "type": "number" }
+            "max": { "type": "number" },
+            "scale": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Multiplier after reading raw integer (decoded = raw × scale; encode writes round(value / scale))"
+            }
           },
           "additionalProperties": false
         },
