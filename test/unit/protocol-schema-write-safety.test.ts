@@ -26,7 +26,7 @@ describe('protocol schema write safety', () => {
 
     const result = validator.validateRadioProtocol({
       ...base,
-      memoryConfig: { ...base.memoryConfig, chunkSize: 16 },
+      memoryConfig: { ...base.memoryConfig, chunkSize: 8 },
       writeMemory: [
         {
           write: {
