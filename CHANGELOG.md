@@ -1,3 +1,9 @@
+## [4.25.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.0...v4.25.1) (2026-12-14)
+
+### Bug Fixes
+
+* **deps:** bump @springfield/ham-radio-api ([638e3c3](https://github.com/springfield-ham-radio/ham-radio-utils/commit/638e3c3c87357863695d463411e41a85106892cf))
+
 ## [4.25.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.24.0...v4.25.0) (2026-12-05)
 
 ### Features
