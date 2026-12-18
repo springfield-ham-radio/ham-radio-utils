@@ -124,7 +124,7 @@ describe("framing/frame-codec", () => {
     expect([...decoded.frames[0]!.payload]).toEqual([1, 2, 3]);
   });
 
-  it("rejects layouts without a length field", () => {
+  it("rejects layouts without a length field or footer terminator", () => {
     expect(() =>
       createFrameCodec({
         layout: [
@@ -133,7 +133,7 @@ describe("framing/frame-codec", () => {
           { id: "sum", type: "checksum", algorithm: "sum8", covers: ["payload"] },
         ],
       } as RadioFraming),
-    ).toThrow(/length field/);
+    ).toThrow(/const terminator/);
   });
 
   it("returns only one frame per push so a second frame stays buffered", () => {

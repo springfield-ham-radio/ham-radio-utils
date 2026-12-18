@@ -5,6 +5,7 @@ const minimal = {
   description: 'framing schema tests',
   id: { manufacturer: 'Test', model: 'test-radio', name: 'Test' },
   version: '1.0.0',
+  minApiVersion: '18.8.0',
   memoryConfig: {
     addressEndianness: 'little',
     addressSize: 2,

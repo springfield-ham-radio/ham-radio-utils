@@ -5,6 +5,7 @@ const minimal = {
   description: 'firmware schema tests',
   id: { manufacturer: 'Test', model: 'test-radio', name: 'Test' },
   version: '1.0.0',
+  minApiVersion: '18.8.0',
   memoryConfig: {
     addressEndianness: 'little',
     addressSize: 2,
@@ -40,7 +41,7 @@ describe('protocol schema firmware gate', () => {
 
     expect(missing.valid).toBe(false);
     expect(missing.errors).toContain(
-      '/readMemory: firmware.variable firmwareVersion must be extracted by an exchange before the first memory step',
+      '/readMemory: firmware.variable firmwareVersion must be extracted by exactly one exchange before the first memory step',
     );
 
     const ok = validator.validateRadioProtocol({
