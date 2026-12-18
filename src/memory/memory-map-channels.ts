@@ -421,7 +421,7 @@ export function programToChannelSettings(memoryMap: RadioMemoryMap, program: Rad
   const recordsStruct = memoryMap.structs.find((struct) => struct.id === bindings.records);
   const namesStruct = bindings.names ? memoryMap.structs.find((struct) => struct.id === bindings.names) : undefined;
   const extrasStruct = bindings.extras ? memoryMap.structs.find((struct) => struct.id === bindings.extras) : undefined;
-  const count = recordsStruct?.count ?? 0;
+  const count = recordsStruct ? (recordsStruct.count ?? 1) : 0;
   const nameField = bindings.nameField ?? 'name';
 
   const records: RadioSettingValue[] = Array.from({ length: count }, () => null);

@@ -697,6 +697,40 @@ function clearStructInstance(
   }
 }
 
+function channelBoundStructIds(memoryMap: RadioMemoryMap): Set<string> {
+  const bindings = memoryMap.channelBindings;
+
+  if (!bindings) {
+    return new Set();
+  }
+
+  const ids = new Set<string>([bindings.records]);
+
+  if (bindings.names) {
+    ids.add(bindings.names);
+  }
+
+  if (bindings.extras) {
+    ids.add(bindings.extras);
+  }
+
+  return ids;
+}
+
+/**
+ * Repeated and channel-bound structs decode/encode as arrays; radio-wide
+ * singleton structs stay a plain object so settings bags stay unchanged.
+ */
+function structUsesArrayShape(memoryMap: RadioMemoryMap, struct: RadioMemoryMapStruct): boolean {
+  const count = struct.count ?? 1;
+
+  if (count > 1) {
+    return true;
+  }
+
+  return channelBoundStructIds(memoryMap).has(struct.id);
+}
+
 /**
  * Decode radio-wide settings from a memory image using a JSON memory map.
  */
@@ -710,7 +744,7 @@ export function decodeMemoryMap(
   for (const struct of memoryMap.structs) {
     const count = struct.count ?? 1;
 
-    if (count > 1) {
+    if (structUsesArrayShape(memoryMap, struct)) {
       const items: RadioSettingValue[] = [];
 
       for (let index = 0; index < count; index += 1) {
@@ -744,7 +778,7 @@ export function encodeMemoryMap(
     const count = struct.count ?? 1;
     const value = settings[struct.id];
 
-    if (count > 1) {
+    if (structUsesArrayShape(memoryMap, struct)) {
       const items = Array.isArray(value) ? value : [];
 
       for (let index = 0; index < count; index += 1) {
