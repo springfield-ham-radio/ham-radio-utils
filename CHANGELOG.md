@@ -1,3 +1,9 @@
+## [4.26.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.2...v4.26.0) (2026-12-18)
+
+### Features
+
+* ADR 0014 footer framing and remaining protocol lint ([#64](https://github.com/springfield-ham-radio/ham-radio-utils/issues/64)) ([1e4e9a5](https://github.com/springfield-ham-radio/ham-radio-utils/commit/1e4e9a57123e7d5efb46a81fc2bb693c0d05c82b))
+
 ## [4.25.2](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.1...v4.25.2) (2026-12-18)
 
 ### Bug Fixes
