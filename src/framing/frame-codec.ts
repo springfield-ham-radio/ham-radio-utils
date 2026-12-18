@@ -157,8 +157,14 @@ const validateLayout = (layout: RadioFrameField[]): void => {
     throw new FrameDecodeError("Framing layout must contain exactly one payload field");
   }
 
-  if (!layout.some((field) => field.type === "length")) {
-    throw new FrameDecodeError("Framing layout must contain a length field");
+  const hasLength = layout.some((field) => field.type === "length");
+  if (!hasLength) {
+    const last = layout[layout.length - 1];
+    if (last?.type !== "const") {
+      throw new FrameDecodeError(
+        "Framing layout without a length field must end in a const terminator field",
+      );
+    }
   }
 };
 
@@ -298,6 +304,122 @@ const createFrameDecoder = (framing: RadioFraming): InternalFrameDecoder => {
   const discardEcho = decode?.discardEcho === true;
   const transformCovers = transforms?.[0]?.covers ?? [payloadFieldId];
 
+  const tryParseFooterDelimitedPayload = (
+    prefixFields: Map<string, Uint8Array>,
+    payloadOffset: number,
+  ): { frame?: DecodedFrame; error?: FrameDecodeError; consumed: number; fields?: Map<string, Uint8Array>; frameLen?: number } => {
+    const suffixSize = trailingLayoutBytes(layout, payloadFieldId);
+    const maxPayloadByBuffer = buffer.length - payloadOffset - suffixSize;
+    if (maxPayloadByBuffer < 0) {
+      return { consumed: 0 };
+    }
+
+    let footerMatched = false;
+
+    for (let payloadLen = 0; payloadLen <= maxPayloadByBuffer; payloadLen++) {
+      const frameLen = payloadOffset + payloadLen + suffixSize;
+      if (maxFrameBytes !== undefined && frameLen > maxFrameBytes) {
+        return {
+          consumed: 0,
+          error: new FrameDecodeError(`Frame exceeds maxFrameBytes (${maxFrameBytes})`),
+        };
+      }
+
+      const fields = new Map(prefixFields);
+      fields.set(payloadFieldId, new Uint8Array(buffer.subarray(payloadOffset, payloadOffset + payloadLen)));
+      let offset = payloadOffset + payloadLen;
+      const payloadIndex = layout.findIndex((entry) => entry.type === "payload");
+      let trailOk = true;
+
+      for (let index = payloadIndex + 1; index < layout.length; index++) {
+        const trailField = layout[index]!;
+        if (trailField.type === "const") {
+          const expected = resolveConstBytes(trailField.bytes);
+          if (offset + expected.length > buffer.length) {
+            trailOk = false;
+            break;
+          }
+          const actual = buffer.subarray(offset, offset + expected.length);
+          if (!bytesEqual(actual, expected)) {
+            trailOk = false;
+            break;
+          }
+          fields.set(trailField.id, new Uint8Array(actual));
+          offset += expected.length;
+        } else if (trailField.type === "checksum") {
+          const size = checksumByteSize(trailField.algorithm);
+          if (offset + size > buffer.length) {
+            trailOk = false;
+            break;
+          }
+          fields.set(trailField.id, new Uint8Array(buffer.subarray(offset, offset + size)));
+          offset += size;
+        }
+      }
+
+      if (!trailOk || offset !== frameLen) {
+        continue;
+      }
+
+      footerMatched = true;
+      const raw = buffer.subarray(0, frameLen);
+      const frameCleartextOffset = cleartextBytesBeforeCovers(layout, transformCovers, fields);
+      applyTransformsDecode(fields, transforms, frameCleartextOffset);
+
+      if (verifyChecksum) {
+        let checksumOk = true;
+        for (const field of layout) {
+          if (field.type !== "checksum") {
+            continue;
+          }
+
+          const expected = orderChecksumBytes(
+            computeChecksum(concatCovers(layout, fields, field.covers), field.algorithm),
+            field.endianness,
+          );
+          const actual = fields.get(field.id);
+          if (!actual || !bytesEqual(actual, expected)) {
+            checksumOk = false;
+            break;
+          }
+        }
+
+        if (!checksumOk) {
+          continue;
+        }
+      }
+
+      const payload = fields.get(payloadFieldId);
+      if (!payload) {
+        continue;
+      }
+
+      if (discardEcho && lastSentFrame && bytesEqual(raw, lastSentFrame)) {
+        return { consumed: frameLen, frame: undefined, fields, frameLen };
+      }
+
+      return {
+        consumed: frameLen,
+        frame: { payload: new Uint8Array(payload), raw: new Uint8Array(raw) },
+        fields,
+        frameLen,
+      };
+    }
+
+    if (maxFrameBytes !== undefined && buffer.length > maxFrameBytes) {
+      return {
+        consumed: 0,
+        error: new FrameDecodeError(`Frame exceeds maxFrameBytes (${maxFrameBytes})`),
+      };
+    }
+
+    if (footerMatched && verifyChecksum) {
+      return { consumed: 0, error: new FrameDecodeError("Checksum mismatch") };
+    }
+
+    return { consumed: 0 };
+  };
+
   const tryParseFrame = (): { frame?: DecodedFrame; error?: FrameDecodeError; consumed: number } => {
     if (buffer.length === 0) {
       return { consumed: 0 };
@@ -343,9 +465,8 @@ const createFrameDecoder = (framing: RadioFraming): InternalFrameDecoder => {
         fields.set(field.id, new Uint8Array(raw));
         offset += field.size;
       } else if (field.type === "payload") {
-        let payloadSize = 0;
         if (lengthField) {
-          payloadSize = payloadSizeFromLength(lengthField, layout, fields, payloadFieldId);
+          let payloadSize = payloadSizeFromLength(lengthField, layout, fields, payloadFieldId);
           if (payloadSize < 0) {
             if (resync === "header" && header) {
               buffer = buffer.subarray(1);
@@ -364,15 +485,28 @@ const createFrameDecoder = (framing: RadioFraming): InternalFrameDecoder => {
               return { consumed: 0, error: new FrameDecodeError(`Frame exceeds maxFrameBytes (${maxFrameBytes})`) };
             }
           }
-        } else {
-          return { consumed: 0, error: new FrameDecodeError("Framing layout must contain a length field") };
-        }
 
-        if (offset + payloadSize > buffer.length) {
+          if (offset + payloadSize > buffer.length) {
+            return { consumed: 0 };
+          }
+          fields.set(field.id, new Uint8Array(buffer.subarray(offset, offset + payloadSize)));
+          offset += payloadSize;
+        } else {
+          const footerResult = tryParseFooterDelimitedPayload(fields, offset);
+          if (footerResult.error) {
+            return footerResult;
+          }
+          if (footerResult.frame === undefined && footerResult.consumed === 0) {
+            return { consumed: 0 };
+          }
+          if (footerResult.consumed > 0) {
+            buffer = buffer.subarray(footerResult.consumed);
+            return footerResult.frame
+              ? { consumed: footerResult.consumed, frame: footerResult.frame }
+              : { consumed: footerResult.consumed };
+          }
           return { consumed: 0 };
         }
-        fields.set(field.id, new Uint8Array(buffer.subarray(offset, offset + payloadSize)));
-        offset += payloadSize;
       } else if (field.type === "checksum") {
         const size = checksumByteSize(field.algorithm);
         if (offset + size > buffer.length) {

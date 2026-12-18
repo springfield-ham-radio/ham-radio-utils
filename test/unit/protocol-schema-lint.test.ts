@@ -5,6 +5,7 @@ const base = {
   description: 'lint rule tests',
   id: { manufacturer: 'Test', model: 'test-radio', name: 'Test' },
   version: '1.0.0',
+  minApiVersion: '18.8.0',
   memoryConfig: {
     addressEndianness: 'little' as const,
     addressSize: 2,
@@ -81,7 +82,7 @@ describe('protocol schema semantic lint', () => {
     expect(result.errors).toContain('/framing/transforms/0/covers: unknown field id nope');
   });
 
-  it('rejects layout without a length field', () => {
+  it('rejects layout without a length field or footer terminator', () => {
     const validator = new SchemaValidator();
     const result = validator.validateRadioProtocol({
       ...base,
@@ -89,13 +90,16 @@ describe('protocol schema semantic lint', () => {
         layout: [
           { id: 'h', type: 'const', bytes: ['0xAB'] },
           { id: 'p', type: 'payload' },
-          { id: 'e', type: 'const', bytes: ['0xCD'] },
+          { id: 'c', type: 'checksum', algorithm: 'sum8', covers: ['p'] },
         ],
       },
+      readMemory: [{ send: ['0x01'], expect: { prefix: ['0xAB'] } }],
     });
 
     expect(result.valid).toBe(false);
-    expect(result.errors).toContain('/framing/layout: layout must include a length field');
+    expect(result.errors).toContain(
+      '/framing/layout: layout without a length field must end in a const terminator or use only fixed-length expects on framed steps',
+    );
   });
 
   it('rejects $session without session config', () => {

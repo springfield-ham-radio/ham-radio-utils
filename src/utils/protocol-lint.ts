@@ -1,4 +1,10 @@
+import { crcRocksoft, resolveCrcParameters } from '../framing/checksums.js';
+import { compareDriverVersions, assertStrictSemver } from '../pack/driver-semver.js';
 import type { ValidationResult } from './schema-validator.js';
+
+const MIN_ADR_API_VERSION = '18.8.0';
+const CATALOGUE_TEST = new TextEncoder().encode('123456789');
+const CRC_HEX = /^0x[0-9a-f]+$/i;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -216,12 +222,152 @@ function collectStepStrings(step: unknown, into: string[]): void {
   }
 }
 
-function lintFraming(framing: unknown, errors: string[]): void {
+function hasTypedLengthToken(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value === '$length' || value.startsWith('$length:');
+  }
+
+  if (Array.isArray(value)) {
+    return value.some((item) => hasTypedLengthToken(item));
+  }
+
+  if (isRecord(value)) {
+    return Object.values(value).some((nested) => hasTypedLengthToken(nested));
+  }
+
+  return false;
+}
+
+function isFixedLengthExpect(expect: unknown): boolean {
+  if (expect === undefined) {
+    return false;
+  }
+
+  if (typeof expect === 'string') {
+    return isLiteralByteToken(expect);
+  }
+
+  if (Array.isArray(expect)) {
+    return expect.length > 0 && !hasTypedLengthToken(expect);
+  }
+
+  if (isRecord(expect)) {
+    if ('until' in expect) {
+      return false;
+    }
+
+    if ('bytes' in expect && typeof expect.bytes === 'number') {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function allFramedStepsHaveFixedExpect(config: JsonRecord): boolean {
+  const hasConfigFraming = isRecord(config.framing);
+  if (!hasConfigFraming) {
+    return false;
+  }
+
+  let ok = true;
+
+  const checkExpect = (expect: unknown, framed: unknown): void => {
+    if (!runsFramed(hasConfigFraming, framed)) {
+      return;
+    }
+
+    if (!isFixedLengthExpect(expect)) {
+      ok = false;
+    }
+  };
+
+  const visitSteps = (steps: unknown[]): void => {
+    for (const step of steps) {
+      if (!isRecord(step)) {
+        continue;
+      }
+
+      if (isExchangeStep(step)) {
+        checkExpect(step.expect, step.framed);
+      } else if (isRecord(step.read)) {
+        const read = step.read;
+        checkExpect(read.expect, fallbackFramed(read.framed, step.framed));
+        if (isRecord(read.ack)) {
+          checkExpect(read.ack.expect, fallbackFramed(read.ack.framed, fallbackFramed(read.framed, step.framed)));
+        }
+      } else if (isRecord(step.write)) {
+        const write = step.write;
+        checkExpect(write.expect, fallbackFramed(write.framed, step.framed));
+        if (isRecord(write.verify)) {
+          checkExpect(write.verify.expect, fallbackFramed(write.framed, step.framed));
+        }
+      }
+    }
+  };
+
+  visitSteps(Array.isArray(config.readMemory) ? config.readMemory : []);
+  visitSteps(Array.isArray(config.writeMemory) ? config.writeMemory : []);
+
+  const onError = config.onError;
+  if (isRecord(onError)) {
+    visitSteps(Array.isArray(onError.readMemory) ? onError.readMemory : []);
+    visitSteps(Array.isArray(onError.writeMemory) ? onError.writeMemory : []);
+  }
+
+  return ok;
+}
+
+function parseCrcHexValue(path: string, field: string, value: unknown, width: number, errors: string[]): bigint | undefined {
+  if (typeof value !== 'string' || !CRC_HEX.test(value)) {
+    errors.push(pathError(`${path}/${field}`, 'must be a 0x-prefixed hex value'));
+    return undefined;
+  }
+
+  const parsed = BigInt(value);
+  const max = (1n << BigInt(width)) - 1n;
+  if (parsed < 0n || parsed > max) {
+    errors.push(pathError(`${path}/${field}`, `hex value does not fit in ${width} bits`));
+    return undefined;
+  }
+
+  return parsed;
+}
+
+function lintCustomCrcAlgorithm(path: string, crc: JsonRecord, errors: string[]): void {
+  const width = crc.width;
+  if (typeof width !== 'number' || width <= 0 || width % 8 !== 0) {
+    return;
+  }
+
+  const poly = parseCrcHexValue(path, 'poly', crc.poly, width, errors);
+  const init = parseCrcHexValue(path, 'init', crc.init, width, errors);
+  const xorOut = parseCrcHexValue(path, 'xorOut', crc.xorOut, width, errors);
+
+  if (crc.check !== undefined) {
+    const check = parseCrcHexValue(path, 'check', crc.check, width, errors);
+    if (poly !== undefined && init !== undefined && xorOut !== undefined && check !== undefined) {
+      const params = resolveCrcParameters({ crc: crc as never });
+      if (params?.check !== undefined) {
+        const expected = Number.parseInt(params.check, 16);
+        const actual = crcRocksoft(CATALOGUE_TEST, params);
+        if (actual !== expected) {
+          errors.push(pathError(`${path}/check`, 'custom crc check value failed catalogue self-test'));
+        }
+      }
+    }
+  }
+}
+
+function lintFraming(framing: unknown, errors: string[], config: JsonRecord): void {
   if (!isRecord(framing) || !Array.isArray(framing.layout)) {
     return;
   }
 
   const layout = framing.layout;
+  const layoutIds = layout
+    .map((field, index) => (isRecord(field) && typeof field.id === 'string' ? { id: field.id, index } : undefined))
+    .filter((entry): entry is { id: string; index: number } => entry !== undefined);
   const allIds = new Set<string>();
 
   for (const field of layout) {
@@ -272,7 +418,16 @@ function lintFraming(framing: unknown, errors: string[]): void {
   }
 
   if (!hasLength) {
-    errors.push(pathError('/framing/layout', 'layout must include a length field'));
+    const last = layout[layout.length - 1];
+    const endsWithConst = isRecord(last) && last.type === 'const';
+    if (!endsWithConst && !allFramedStepsHaveFixedExpect(config)) {
+      errors.push(
+        pathError(
+          '/framing/layout',
+          'layout without a length field must end in a const terminator or use only fixed-length expects on framed steps',
+        ),
+      );
+    }
   }
 
   for (const [index, field] of layout.entries()) {
@@ -280,10 +435,18 @@ function lintFraming(framing: unknown, errors: string[]): void {
       continue;
     }
 
+    if (field.type === 'checksum' && typeof field.id === 'string' && field.covers.includes(field.id)) {
+      errors.push(pathError(`/framing/layout/${index}/covers`, 'checksum covers must not include the checksum field id'));
+    }
+
     for (const coverId of field.covers) {
       if (typeof coverId === 'string' && !allIds.has(coverId)) {
         errors.push(pathError(`/framing/layout/${index}/covers`, `unknown field id ${coverId}`));
       }
+    }
+
+    if (field.type === 'checksum' && isRecord(field.algorithm) && isRecord(field.algorithm.crc)) {
+      lintCustomCrcAlgorithm(`/framing/layout/${index}/algorithm/crc`, field.algorithm.crc, errors);
     }
   }
 
@@ -296,6 +459,23 @@ function lintFraming(framing: unknown, errors: string[]): void {
       for (const coverId of transform.covers) {
         if (typeof coverId === 'string' && !allIds.has(coverId)) {
           errors.push(pathError(`/framing/transforms/${index}/covers`, `unknown field id ${coverId}`));
+        }
+      }
+
+      const coverIds = transform.covers.filter((coverId): coverId is string => typeof coverId === 'string');
+      if (coverIds.length < 2) {
+        continue;
+      }
+
+      const positions = coverIds.map((coverId) => layoutIds.findIndex((entry) => entry.id === coverId));
+      if (positions.some((position) => position < 0)) {
+        continue;
+      }
+
+      for (let i = 1; i < positions.length; i++) {
+        if (positions[i] !== (positions[i - 1] ?? -1) + 1) {
+          errors.push(pathError(`/framing/transforms/${index}/covers`, 'xor covers must be contiguous in layout order'));
+          break;
         }
       }
     }
@@ -408,6 +588,258 @@ function lintWriteSafety(config: JsonRecord, errors: string[]): void {
   }
 }
 
+const SEMVER_RANGE_PART = /^(\^|~|>=|<=|>|<|=)?\s*(\d+\.\d+\.\d+)$/;
+
+function isValidSemverRange(range: string): boolean {
+  const trimmed = range.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+
+  for (const clause of trimmed.split('||').map((part) => part.trim())) {
+    if (clause.length === 0) {
+      return false;
+    }
+
+    const parts = clause.split(/\s+/).filter(Boolean);
+    for (const part of parts) {
+      if (!SEMVER_RANGE_PART.test(part)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function expectUsesUntil(expect: unknown): boolean {
+  return isRecord(expect) && 'until' in expect;
+}
+
+function lintUntilOnFramedSteps(config: JsonRecord, errors: string[]): void {
+  const hasConfigFraming = isRecord(config.framing);
+  if (!hasConfigFraming) {
+    return;
+  }
+
+  const visit = (steps: unknown[], phasePrefix: string): void => {
+    for (const [stepIndex, step] of steps.entries()) {
+      if (!isRecord(step)) {
+        continue;
+      }
+
+      const base = `${phasePrefix}/${stepIndex}`;
+
+      if (isExchangeStep(step) && runsFramed(hasConfigFraming, step.framed) && expectUsesUntil(step.expect)) {
+        errors.push(pathError(`${base}/expect`, 'until expect is not allowed on framed steps'));
+      } else if (isRecord(step.read)) {
+        const read = step.read;
+        const readFramed = fallbackFramed(read.framed, step.framed);
+        if (runsFramed(hasConfigFraming, readFramed) && expectUsesUntil(read.expect)) {
+          errors.push(pathError(`${base}/read/expect`, 'until expect is not allowed on framed steps'));
+        }
+        if (isRecord(read.ack)) {
+          const ackFramed = fallbackFramed(read.ack.framed, readFramed);
+          if (runsFramed(hasConfigFraming, ackFramed) && expectUsesUntil(read.ack.expect)) {
+            errors.push(pathError(`${base}/read/ack/expect`, 'until expect is not allowed on framed steps'));
+          }
+        }
+      } else if (isRecord(step.write)) {
+        const write = step.write;
+        const writeFramed = fallbackFramed(write.framed, step.framed);
+        if (runsFramed(hasConfigFraming, writeFramed) && expectUsesUntil(write.expect)) {
+          errors.push(pathError(`${base}/write/expect`, 'until expect is not allowed on framed steps'));
+        }
+        if (isRecord(write.verify) && runsFramed(hasConfigFraming, writeFramed) && expectUsesUntil(write.verify.expect)) {
+          errors.push(pathError(`${base}/write/verify/expect`, 'until expect is not allowed on framed steps'));
+        }
+      }
+    }
+  };
+
+  visit(Array.isArray(config.readMemory) ? config.readMemory : [], '/readMemory');
+  visit(Array.isArray(config.writeMemory) ? config.writeMemory : [], '/writeMemory');
+
+  const onError = config.onError;
+  if (isRecord(onError)) {
+    visit(Array.isArray(onError.readMemory) ? onError.readMemory : [], '/onError/readMemory');
+    visit(Array.isArray(onError.writeMemory) ? onError.writeMemory : [], '/onError/writeMemory');
+  }
+}
+
+function lintRetryAttempts(config: JsonRecord, errors: string[]): void {
+  const checkRetry = (retry: unknown, path: string): void => {
+    if (!isRecord(retry) || !('attempts' in retry)) {
+      return;
+    }
+
+    const attempts = retry.attempts;
+    if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 1 || attempts > 10) {
+      errors.push(pathError(`${path}/attempts`, 'retry attempts must be an integer between 1 and 10'));
+    }
+  };
+
+  const visit = (steps: unknown[], phasePrefix: string): void => {
+    for (const [stepIndex, step] of steps.entries()) {
+      if (!isRecord(step)) {
+        continue;
+      }
+
+      const base = `${phasePrefix}/${stepIndex}`;
+      checkRetry(step.retry, base);
+
+      if (isRecord(step.read)) {
+        checkRetry(step.read.retry, `${base}/read`);
+        if (isRecord(step.read.ack)) {
+          checkRetry(step.read.ack.retry, `${base}/read/ack`);
+        }
+      }
+
+      if (isRecord(step.write)) {
+        checkRetry(step.write.retry, `${base}/write`);
+        if (isRecord(step.write.verify)) {
+          checkRetry(step.write.verify.retry, `${base}/write/verify`);
+        }
+      }
+    }
+  };
+
+  visit(Array.isArray(config.readMemory) ? config.readMemory : [], '/readMemory');
+  visit(Array.isArray(config.writeMemory) ? config.writeMemory : [], '/writeMemory');
+
+  const onError = config.onError;
+  if (isRecord(onError)) {
+    visit(Array.isArray(onError.readMemory) ? onError.readMemory : [], '/onError/readMemory');
+    visit(Array.isArray(onError.writeMemory) ? onError.writeMemory : [], '/onError/writeMemory');
+  }
+}
+
+function protectRangeInsideSegment(
+  start: number,
+  end: number,
+  segments: JsonRecord,
+): boolean {
+  for (const segment of Object.values(segments)) {
+    if (!isRecord(segment) || typeof segment.startAddress !== 'number' || typeof segment.endAddress !== 'number') {
+      continue;
+    }
+
+    if (start >= segment.startAddress && end <= segment.endAddress && start <= end) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function lintProtectRangesInSegments(config: JsonRecord, errors: string[]): void {
+  const memoryConfig = config.memoryConfig;
+  if (!isRecord(memoryConfig) || !isRecord(memoryConfig.segments) || !Array.isArray(memoryConfig.protect)) {
+    return;
+  }
+
+  const segments = memoryConfig.segments as JsonRecord;
+
+  for (const [index, range] of memoryConfig.protect.entries()) {
+    if (!isRecord(range) || typeof range.startAddress !== 'number' || typeof range.endAddress !== 'number') {
+      continue;
+    }
+
+    if (!protectRangeInsideSegment(range.startAddress, range.endAddress, segments)) {
+      errors.push(
+        pathError(
+          `/memoryConfig/protect/${index}`,
+          `range 0x${range.startAddress.toString(16)}–0x${range.endAddress.toString(16)} is not within a defined segment`,
+        ),
+      );
+    }
+  }
+}
+
+function stepUsesAdrFeature(step: unknown): boolean {
+  if (!isRecord(step)) {
+    return false;
+  }
+
+  if ('extract' in step || 'retry' in step || 'failWhen' in step || 'framed' in step) {
+    return true;
+  }
+
+  if (isRecord(step.read)) {
+    const read = step.read;
+    if ('retry' in read || 'framed' in read || 'alignment' in read || 'failWhen' in read) {
+      return true;
+    }
+    if (isRecord(read.ack) && ('retry' in read.ack || 'framed' in read.ack || 'failWhen' in read.ack)) {
+      return true;
+    }
+  }
+
+  if (isRecord(step.write)) {
+    const write = step.write;
+    if ('retry' in write || 'framed' in write || 'alignment' in write || 'verify' in write || 'failWhen' in write) {
+      return true;
+    }
+    if (isRecord(write.verify) && ('retry' in write.verify || 'framed' in write.verify || 'failWhen' in write.verify)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function usesAdr0014Features(config: JsonRecord): boolean {
+  if (config.framing !== undefined || config.session !== undefined || config.firmware !== undefined) {
+    return true;
+  }
+
+  if (isRecord(config.memoryConfig) && Array.isArray(config.memoryConfig.protect)) {
+    return true;
+  }
+
+  for (const phase of ['readMemory', 'writeMemory'] as const) {
+    const steps = Array.isArray(config[phase]) ? config[phase] : [];
+    if (steps.some((step) => stepUsesAdrFeature(step))) {
+      return true;
+    }
+  }
+
+  const onError = config.onError;
+  if (isRecord(onError)) {
+    for (const phase of ['readMemory', 'writeMemory'] as const) {
+      const steps = Array.isArray(onError[phase]) ? onError[phase] : [];
+      if (steps.some((step) => stepUsesAdrFeature(step))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function lintMinApiVersion(config: JsonRecord, errors: string[]): void {
+  if (!usesAdr0014Features(config)) {
+    return;
+  }
+
+  const minApiVersion = config.minApiVersion;
+  if (typeof minApiVersion !== 'string' || minApiVersion.length === 0) {
+    errors.push(pathError('/minApiVersion', `required and must be >= ${MIN_ADR_API_VERSION} when using ADR 0014 features`));
+    return;
+  }
+
+  try {
+    assertStrictSemver(minApiVersion, 'minApiVersion');
+  } catch {
+    errors.push(pathError('/minApiVersion', 'must be strict major.minor.patch'));
+    return;
+  }
+
+  if (compareDriverVersions(minApiVersion, MIN_ADR_API_VERSION) < 0) {
+    errors.push(pathError('/minApiVersion', `must be >= ${MIN_ADR_API_VERSION} when using ADR 0014 features`));
+  }
+}
+
 function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
   const firmware = config.firmware;
   if (!isRecord(firmware) || typeof firmware.variable !== 'string') {
@@ -416,9 +848,21 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
 
   const variable = firmware.variable;
   const match = firmware.match;
-  if (isRecord(match) && typeof match.regex === 'string' && typeof match.semver === 'string') {
-    if (!match.regex.includes('(?<version>')) {
-      errors.push(pathError('/firmware/match/regex', 'semver match requires a (?<version>...) named group'));
+  if (isRecord(match)) {
+    if (typeof match.regex === 'string') {
+      try {
+        RegExp(match.regex);
+      } catch {
+        errors.push(pathError('/firmware/match/regex', 'invalid regular expression'));
+      }
+
+      if (typeof match.semver === 'string' && !match.regex.includes('(?<version>')) {
+        errors.push(pathError('/firmware/match/regex', 'semver match requires a (?<version>...) named group'));
+      }
+    }
+
+    if (typeof match.semver === 'string' && !isValidSemverRange(match.semver)) {
+      errors.push(pathError('/firmware/match/semver', 'invalid semver range'));
     }
   }
 
@@ -429,23 +873,30 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
     }
 
     let sawMemoryStep = false;
-    let variableExtracted = false;
+    let extractCount = 0;
 
     for (const step of steps) {
       if (!sawMemoryStep && isExchangeStep(step)) {
         for (const name of extractNamesFromExchange(step)) {
           if (name === variable) {
-            variableExtracted = true;
+            extractCount += 1;
           }
         }
       }
 
       if (isMemoryStep(step)) {
-        if (!variableExtracted) {
+        if (extractCount === 0) {
           errors.push(
             pathError(
               `/${phase}`,
-              `firmware.variable ${variable} must be extracted by an exchange before the first memory step`,
+              `firmware.variable ${variable} must be extracted by exactly one exchange before the first memory step`,
+            ),
+          );
+        } else if (extractCount > 1) {
+          errors.push(
+            pathError(
+              `/${phase}`,
+              `firmware.variable ${variable} must be extracted by exactly one exchange before the first memory step`,
             ),
           );
         }
@@ -572,14 +1023,19 @@ export function protocolLintErrors(config: unknown): ValidationResult {
     return { valid: false, errors: ['root: config must be an object'] };
   }
 
+  lintMinApiVersion(config, errors);
+
   if (isRecord(config.framing)) {
-    lintFraming(config.framing, errors);
+    lintFraming(config.framing, errors, config);
   }
 
   walkProtocolSteps(config, errors);
   lintPhaseTokens(config, 'readMemory', errors);
   lintPhaseTokens(config, 'writeMemory', errors);
   lintOnErrorSession(config, errors);
+  lintUntilOnFramedSteps(config, errors);
+  lintRetryAttempts(config, errors);
+  lintProtectRangesInSegments(config, errors);
   lintFirmwareAndExtract(config, errors);
   lintWriteSafety(config, errors);
 
