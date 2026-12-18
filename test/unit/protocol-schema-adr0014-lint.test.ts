@@ -26,6 +26,32 @@ const footerFraming = {
 };
 
 describe('protocol schema ADR 0014 lint', () => {
+  it('accepts lengthless framing when framed steps use fixed-length token array expects', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateRadioProtocol({
+      ...base,
+      minApiVersion: '18.8.0',
+      framing: {
+        layout: [
+          { id: 'h', type: 'const', bytes: ['0xAB'] },
+          { id: 'p', type: 'payload' },
+          { id: 'c', type: 'checksum', algorithm: 'sum8', covers: ['p'] },
+        ],
+      },
+      readMemory: [
+        {
+          read: {
+            segments: ['eeprom'],
+            send: ['0x1B'],
+            expect: ['0x06', '$address:u16le'],
+          },
+        },
+      ],
+    });
+
+    expect(result.valid).toBe(true);
+  });
+
   it('accepts footer-terminated framing without a length field', () => {
     const validator = new SchemaValidator();
     const result = validator.validateRadioProtocol({

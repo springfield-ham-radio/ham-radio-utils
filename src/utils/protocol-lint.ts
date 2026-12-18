@@ -248,7 +248,7 @@ function isFixedLengthExpect(expect: unknown): boolean {
   }
 
   if (Array.isArray(expect)) {
-    return expect.length > 0 && !hasTypedLengthToken(expect) && expect.every((token) => isLiteralByteToken(token));
+    return expect.length > 0 && !hasTypedLengthToken(expect);
   }
 
   if (isRecord(expect)) {
@@ -340,18 +340,20 @@ function lintCustomCrcAlgorithm(path: string, crc: JsonRecord, errors: string[])
     return;
   }
 
-  for (const field of ['poly', 'init', 'xorOut'] as const) {
-    parseCrcHexValue(path, field, crc[field], width, errors);
-  }
+  const poly = parseCrcHexValue(path, 'poly', crc.poly, width, errors);
+  const init = parseCrcHexValue(path, 'init', crc.init, width, errors);
+  const xorOut = parseCrcHexValue(path, 'xorOut', crc.xorOut, width, errors);
 
   if (crc.check !== undefined) {
-    parseCrcHexValue(path, 'check', crc.check, width, errors);
-    const params = resolveCrcParameters({ crc: crc as never });
-    if (params?.check !== undefined) {
-      const expected = Number.parseInt(params.check, 16);
-      const actual = crcRocksoft(CATALOGUE_TEST, params);
-      if (actual !== expected) {
-        errors.push(pathError(`${path}/check`, 'custom crc check value failed catalogue self-test'));
+    const check = parseCrcHexValue(path, 'check', crc.check, width, errors);
+    if (poly !== undefined && init !== undefined && xorOut !== undefined && check !== undefined) {
+      const params = resolveCrcParameters({ crc: crc as never });
+      if (params?.check !== undefined) {
+        const expected = Number.parseInt(params.check, 16);
+        const actual = crcRocksoft(CATALOGUE_TEST, params);
+        if (actual !== expected) {
+          errors.push(pathError(`${path}/check`, 'custom crc check value failed catalogue self-test'));
+        }
       }
     }
   }
@@ -765,20 +767,20 @@ function stepUsesAdrFeature(step: unknown): boolean {
 
   if (isRecord(step.read)) {
     const read = step.read;
-    if ('retry' in read || 'framed' in read || 'alignment' in read) {
+    if ('retry' in read || 'framed' in read || 'alignment' in read || 'failWhen' in read) {
       return true;
     }
-    if (isRecord(read.ack) && ('retry' in read.ack || 'framed' in read.ack)) {
+    if (isRecord(read.ack) && ('retry' in read.ack || 'framed' in read.ack || 'failWhen' in read.ack)) {
       return true;
     }
   }
 
   if (isRecord(step.write)) {
     const write = step.write;
-    if ('retry' in write || 'framed' in write || 'alignment' in write || 'verify' in write) {
+    if ('retry' in write || 'framed' in write || 'alignment' in write || 'verify' in write || 'failWhen' in write) {
       return true;
     }
-    if (isRecord(write.verify) && ('retry' in write.verify || 'framed' in write.verify)) {
+    if (isRecord(write.verify) && ('retry' in write.verify || 'framed' in write.verify || 'failWhen' in write.verify)) {
       return true;
     }
   }
@@ -854,14 +856,13 @@ function lintFirmwareAndExtract(config: JsonRecord, errors: string[]): void {
         errors.push(pathError('/firmware/match/regex', 'invalid regular expression'));
       }
 
-      if (typeof match.semver === 'string') {
-        if (!match.regex.includes('(?<version>')) {
-          errors.push(pathError('/firmware/match/regex', 'semver match requires a (?<version>...) named group'));
-        }
-        if (!isValidSemverRange(match.semver)) {
-          errors.push(pathError('/firmware/match/semver', 'invalid semver range'));
-        }
+      if (typeof match.semver === 'string' && !match.regex.includes('(?<version>')) {
+        errors.push(pathError('/firmware/match/regex', 'semver match requires a (?<version>...) named group'));
       }
+    }
+
+    if (typeof match.semver === 'string' && !isValidSemverRange(match.semver)) {
+      errors.push(pathError('/firmware/match/semver', 'invalid semver range'));
     }
   }
 
