@@ -1,3 +1,9 @@
+## [4.25.2](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.1...v4.25.2) (2026-12-18)
+
+### Bug Fixes
+
+* **memory:** support single-record channel structs in memory-map codec and channels ([#63](https://github.com/springfield-ham-radio/ham-radio-utils/issues/63)) ([47dd352](https://github.com/springfield-ham-radio/ham-radio-utils/commit/47dd3522e9c426e481b360a8485b18f6d6ad3b01))
+
 ## [4.25.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.0...v4.25.1) (2026-12-14)
 
 ### Bug Fixes
