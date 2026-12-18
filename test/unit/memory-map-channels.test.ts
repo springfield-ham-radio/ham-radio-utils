@@ -7,11 +7,14 @@ import {
   RadioToneType,
 } from '@springfield/ham-radio-api';
 import {
+  bindingsToChannels,
   decodeRadioProgram,
   decodeSplitTone,
   encodeRadioProgram,
   encodeSplitTone,
+  programToChannelSettings,
 } from '../../src/memory/memory-map-channels.js';
+import { decodeMemoryMap, encodeMemoryMap } from '../../src/memory/memory-map-codec.js';
 
 const memoryConfig: RadioMemoryConfig = {
   chunkSize: 64,
@@ -532,5 +535,167 @@ describe('UV-K5 split tone fields', () => {
       mode: 0,
       code: 0,
     });
+  });
+});
+
+function singleRecordChannelMap(options?: { omitRecordsCount?: boolean; recordsCount?: number }): RadioMemoryMap {
+  const channelsStruct = {
+    id: 'channels',
+    seek: 0,
+    stride: 16,
+    emptyWhen: { equals: 0xff },
+    clearEmpty: true,
+    fields: [
+      { id: 'rxfreq', type: 'u8', value: { kind: 'lbcd', length: 4, scale: 10 } },
+      { id: 'txfreq', type: 'u8', value: { kind: 'lbcd', length: 4, scale: 10 } },
+      {
+        id: 'rxtone',
+        type: 'u16',
+        value: { kind: 'tone', values: dcsValues, ctcssMin: 0x0258, reverseOffset: 0x69 },
+      },
+      {
+        id: 'txtone',
+        type: 'u16',
+        value: { kind: 'tone', values: dcsValues, ctcssMin: 0x0258, reverseOffset: 0x69 },
+      },
+    ],
+  } as const;
+
+  if (!options?.omitRecordsCount) {
+    Object.assign(channelsStruct, { count: options?.recordsCount ?? 1 });
+  }
+
+  return {
+    channelBindings: {
+      records: 'channels',
+      names: 'names',
+      nameField: 'name',
+      receiveFrequency: 'rxfreq',
+      transmitFrequency: 'txfreq',
+      receiveTone: 'rxtone',
+      transmitTone: 'txtone',
+    },
+    structs: [
+      channelsStruct,
+      {
+        id: 'names',
+        seek: 16,
+        count: 1,
+        stride: 16,
+        emptyWhen: { equals: 0xff },
+        clearEmpty: true,
+        fields: [{ id: 'name', type: 'u8', value: { kind: 'ascii', length: 7 } }],
+      },
+      {
+        id: 'settings',
+        seek: 32,
+        fields: [{ id: 'squelch', type: 'u8', value: { kind: 'integer', min: 0, max: 9 } }],
+      },
+    ],
+  };
+}
+
+function writeLbcdFrequency(contents: Uint8Array, offset: number, hz: number): void {
+  let word = Number.parseInt((hz / 10).toString(10), 16);
+  for (let index = 0; index < 4; index += 1) {
+    contents[offset + index] = word & 0xff;
+    word >>= 8;
+  }
+}
+
+describe('single-record channel structs (count 1)', () => {
+  it('decodes a populated count:1 records struct into one channel', () => {
+    const map = singleRecordChannelMap();
+    const contents = new Uint8Array(256).fill(0xff);
+    writeLbcdFrequency(contents, 0, 146_520_000);
+    writeLbcdFrequency(contents, 4, 146_520_000);
+    const name = 'SOLO';
+    for (let index = 0; index < name.length; index += 1) {
+      contents[16 + index] = name.charCodeAt(index);
+    }
+
+    const decoded = decodeRadioProgram(map, contents, memoryConfig);
+    expect(decoded.channels).toHaveLength(1);
+    expect(decoded.channels[0].channelNumber).toBe(0);
+    const channel = decoded.channels[0].radioChannel;
+    expect(typeof channel).toBe('object');
+    if (typeof channel === 'object') {
+      expect(channel.name).toBe('SOLO');
+      expect(channel.receiveFrequency).toBe(146_520_000);
+    }
+  });
+
+  it('decodes populated channel structs when records count is omitted', () => {
+    const map = singleRecordChannelMap({ omitRecordsCount: true });
+    const contents = new Uint8Array(256).fill(0xff);
+    writeLbcdFrequency(contents, 0, 146_520_000);
+    writeLbcdFrequency(contents, 4, 146_520_000);
+
+    const channels = bindingsToChannels(map, decodeMemoryMap(map, contents, memoryConfig));
+    expect(channels).toHaveLength(1);
+  });
+
+  it('decodes an empty count:1 records slot into zero channels', () => {
+    const map = singleRecordChannelMap();
+    const contents = new Uint8Array(256).fill(0xff);
+
+    const decoded = decodeRadioProgram(map, contents, memoryConfig);
+    expect(decoded.channels).toHaveLength(0);
+  });
+
+  it('round-trips encode without zeroing populated record bytes', () => {
+    const map = singleRecordChannelMap();
+    const contents = new Uint8Array(256).fill(0xff);
+    writeLbcdFrequency(contents, 0, 146_520_000);
+    writeLbcdFrequency(contents, 4, 146_520_000);
+    const before = contents.slice(0, 16);
+
+    const program: RadioProgram = {
+      channels: [
+        {
+          channelNumber: 0,
+          radioChannel: {
+            name: 'ONE',
+            receiveFrequency: Frequency(146_520_000),
+            transmitFrequency: Frequency(146_520_000),
+            receiveTone: { tone: 0, type: RadioToneType.CTCSS },
+            transmitTone: { tone: 0, type: RadioToneType.CTCSS },
+          },
+        },
+      ],
+      settings: {},
+    };
+
+    encodeRadioProgram(map, program, contents, memoryConfig);
+    expect(Array.from(contents.slice(0, 16))).not.toEqual(Array(16).fill(0));
+    expect(Array.from(contents.slice(0, 8))).toEqual(Array.from(before.slice(0, 8)));
+  });
+
+  it('applies clearEmpty when encoding a cleared single-record channel', () => {
+    const map = singleRecordChannelMap();
+    const contents = new Uint8Array(256).fill(0xaa);
+    writeLbcdFrequency(contents, 0, 146_520_000);
+
+    const bag = programToChannelSettings(map, { channels: [], settings: {} });
+    encodeMemoryMap(map, bag, contents, memoryConfig);
+    expect(Array.from(contents.slice(0, 16))).toEqual(Array(16).fill(0xff));
+  });
+
+  it('round-trips names struct with count:1', () => {
+    const map = singleRecordChannelMap();
+    const contents = new Uint8Array(256).fill(0xff);
+    writeLbcdFrequency(contents, 0, 146_520_000);
+    writeLbcdFrequency(contents, 4, 146_520_000);
+    const name = 'ALPHA';
+    for (let index = 0; index < name.length; index += 1) {
+      contents[16 + index] = name.charCodeAt(index);
+    }
+
+    const decoded = decodeRadioProgram(map, contents, memoryConfig);
+    expect(decoded.channels[0].radioChannel).toMatchObject({ name: 'ALPHA' });
+
+    encodeRadioProgram(map, decoded, contents, memoryConfig);
+    const again = decodeRadioProgram(map, contents, memoryConfig);
+    expect(again.channels[0].radioChannel).toMatchObject({ name: 'ALPHA' });
   });
 });
