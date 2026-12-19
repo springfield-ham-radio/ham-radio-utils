@@ -19,7 +19,7 @@ function isToneValue(value: RadioSettingValue | undefined): value is RadioMemory
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && 'mode' in value);
 }
 
-function toneToRadioTone(value: RadioSettingValue | undefined): RadioTone {
+export function toneToRadioTone(value: RadioSettingValue | undefined): RadioTone {
   if (!isToneValue(value) || value.mode === 'none') {
     return { tone: 0, type: RadioToneType.CTCSS };
   }
@@ -28,16 +28,22 @@ function toneToRadioTone(value: RadioSettingValue | undefined): RadioTone {
     return { tone: value.value, type: RadioToneType.CTCSS };
   }
 
-  return { tone: value.code, type: RadioToneType.DCS };
+  if (value.mode === 'dcs') {
+    return value.polarity === 'R'
+      ? { tone: value.code, type: RadioToneType.DCS, polarity: 'R' }
+      : { tone: value.code, type: RadioToneType.DCS };
+  }
+
+  return { tone: 0, type: RadioToneType.CTCSS };
 }
 
-function radioToneToMapTone(tone: RadioTone | undefined): RadioMemoryMapToneValue {
+export function radioToneToMapTone(tone: RadioTone | undefined): RadioMemoryMapToneValue {
   if (!tone || !tone.tone) {
     return { mode: 'none' };
   }
 
   if (tone.type === RadioToneType.DCS) {
-    return { mode: 'dcs', code: Number(tone.tone), polarity: 'N' };
+    return { mode: 'dcs', code: Number(tone.tone), polarity: tone.polarity === 'R' ? 'R' : 'N' };
   }
 
   return { mode: 'ctcss', value: Number(tone.tone) };

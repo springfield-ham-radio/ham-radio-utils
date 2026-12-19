@@ -13,6 +13,8 @@ import {
   encodeRadioProgram,
   encodeSplitTone,
   programToChannelSettings,
+  radioToneToMapTone,
+  toneToRadioTone,
 } from '../../src/memory/memory-map-channels.js';
 import { decodeMemoryMap, encodeMemoryMap } from '../../src/memory/memory-map-codec.js';
 
@@ -438,7 +440,7 @@ describe('UV-K5 split tone fields', () => {
       { mode: 0, code: 0, tone: { tone: 0, type: RadioToneType.CTCSS } },
       { mode: 1, code: 1, tone: { tone: 885, type: RadioToneType.CTCSS } },
       { mode: 2, code: 0, tone: { tone: 23, type: RadioToneType.DCS } },
-      { mode: 3, code: 0, tone: { tone: 23, type: RadioToneType.DCS } },
+      { mode: 3, code: 0, tone: { tone: 23, type: RadioToneType.DCS, polarity: 'R' as const } },
     ];
 
     for (const rx of expectations) {
@@ -461,11 +463,9 @@ describe('UV-K5 split tone fields', () => {
 
         const encoded = new Uint8Array(contents);
         encodeRadioProgram(uvk5Map, { channels: decoded.channels, settings: {} }, encoded, uvk5Memory);
-        const expectedRxMode = rx.mode === 3 ? 2 : rx.mode;
-        const expectedTxMode = tx.mode === 3 ? 2 : tx.mode;
         expect(encoded[8]).toBe(rx.code);
         expect(encoded[9]).toBe(tx.code);
-        expect(encoded[10]).toBe(((expectedTxMode & 0x0f) << 4) | (expectedRxMode & 0x0f));
+        expect(encoded[10]).toBe(((tx.mode & 0x0f) << 4) | (rx.mode & 0x0f));
       }
     }
   });
@@ -535,6 +535,230 @@ describe('UV-K5 split tone fields', () => {
       mode: 0,
       code: 0,
     });
+  });
+});
+
+describe('DCS polarity through memory map channels', () => {
+  it('toneToRadioTone omits polarity for N and preserves R', () => {
+    expect(toneToRadioTone({ mode: 'dcs', code: 23, polarity: 'N' })).toEqual({
+      tone: 23,
+      type: RadioToneType.DCS,
+    });
+    expect(toneToRadioTone({ mode: 'dcs', code: 23 })).toEqual({
+      tone: 23,
+      type: RadioToneType.DCS,
+    });
+    expect(toneToRadioTone({ mode: 'dcs', code: 23, polarity: 'R' })).toEqual({
+      tone: 23,
+      type: RadioToneType.DCS,
+      polarity: 'R',
+    });
+  });
+
+  it('radioToneToMapTone maps omitted or N polarity to N and R to R', () => {
+    expect(radioToneToMapTone({ tone: 23, type: RadioToneType.DCS })).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'N',
+    });
+    expect(radioToneToMapTone({ tone: 23, type: RadioToneType.DCS, polarity: 'N' })).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'N',
+    });
+    expect(radioToneToMapTone({ tone: 23, type: RadioToneType.DCS, polarity: 'R' })).toEqual({
+      mode: 'dcs',
+      code: 23,
+      polarity: 'R',
+    });
+  });
+
+  it('round-trips normal and reverse DCS through UV-5R tone words (reverseOffset 0x69)', () => {
+    const map = singleRecordChannelMap();
+    const program: RadioProgram = {
+      channels: [
+        {
+          channelNumber: 0,
+          radioChannel: {
+            name: 'DCS',
+            receiveFrequency: Frequency(146_520_000),
+            transmitFrequency: Frequency(146_520_000),
+            receiveTone: { tone: 23, type: RadioToneType.DCS },
+            transmitTone: { tone: 23, type: RadioToneType.DCS, polarity: 'R' },
+          },
+        },
+      ],
+      settings: {},
+    };
+
+    const contents = new Uint8Array(8192).fill(0xff);
+    encodeRadioProgram(map, program, contents, memoryConfig);
+    const decoded = decodeRadioProgram(map, contents, memoryConfig);
+    const channel = decoded.channels[0].radioChannel;
+    expect(typeof channel).toBe('object');
+    if (typeof channel !== 'object') {
+      return;
+    }
+
+    expect(channel.receiveTone).toEqual({ tone: 23, type: RadioToneType.DCS });
+    expect(channel.transmitTone).toEqual({ tone: 23, type: RadioToneType.DCS, polarity: 'R' });
+
+    const roundTrip = new Uint8Array(contents);
+    encodeRadioProgram(map, { channels: decoded.channels, settings: {} }, roundTrip, memoryConfig);
+    expect(roundTrip[8]).toBe(contents[8]);
+    expect(roundTrip[9]).toBe(contents[9]);
+    expect(roundTrip[10]).toBe(contents[10]);
+    expect(roundTrip[11]).toBe(contents[11]);
+
+    const again = decodeRadioProgram(map, roundTrip, memoryConfig);
+    const againChannel = again.channels[0].radioChannel;
+    if (typeof againChannel === 'object') {
+      expect(againChannel.receiveTone).toEqual({ tone: 23, type: RadioToneType.DCS });
+      expect(againChannel.transmitTone).toEqual({ tone: 23, type: RadioToneType.DCS, polarity: 'R' });
+    }
+  });
+
+  it('round-trips normal and reverse DCS through UV-K5 split tone modes', () => {
+    const ctcssList = [670, 885];
+    const dcsList = [23, 25];
+    const splitTones = {
+      receive: { mode: 'rxToneType', code: 'rxToneCode' },
+      transmit: { mode: 'txToneType', code: 'txToneCode' },
+      ctcss: ctcssList,
+      dcs: dcsList,
+    };
+    const uvk5Map: RadioMemoryMap = {
+      channelBindings: {
+        records: 'channels',
+        receiveFrequency: 'rxFreq',
+        transmitFrequency: 'offset',
+        receiveTone: 'rxToneCode',
+        transmitTone: 'txToneCode',
+        splitTones,
+      },
+      structs: [
+        {
+          id: 'channels',
+          seek: 0,
+          count: 1,
+          stride: 16,
+          emptyWhen: { equals: 0xff },
+          fields: [
+            { id: 'rxFreq', type: 'u32', value: { kind: 'integer', scale: 10, min: 0 } },
+            { id: 'offset', type: 'u32', value: { kind: 'integer', scale: 10, min: 0 } },
+            { id: 'rxToneCode', type: 'u8', value: { kind: 'integer', min: 0 } },
+            { id: 'txToneCode', type: 'u8', value: { kind: 'integer', min: 0 } },
+            { id: 'txToneType', type: 'bits', width: 4, value: { kind: 'integer' } },
+            { id: 'rxToneType', type: 'bits', width: 4, value: { kind: 'integer' } },
+          ],
+        },
+      ],
+    };
+    const uvk5Memory: RadioMemoryConfig = {
+      chunkSize: 16,
+      addressSize: 2,
+      addressEndianness: 'little',
+      segments: { image: { startAddress: 0, endAddress: 15 } },
+    };
+
+    const program: RadioProgram = {
+      channels: [
+        {
+          channelNumber: 0,
+          radioChannel: {
+            name: '',
+            receiveFrequency: Frequency(146_520_000),
+            transmitFrequency: Frequency(146_520_000),
+            receiveTone: { tone: 23, type: RadioToneType.DCS },
+            transmitTone: { tone: 23, type: RadioToneType.DCS, polarity: 'R' },
+          },
+        },
+      ],
+      settings: {},
+    };
+
+    const contents = new Uint8Array(16).fill(0xff);
+    encodeRadioProgram(uvk5Map, program, contents, uvk5Memory);
+    expect(contents[8]).toBe(0);
+    expect(contents[9]).toBe(0);
+    expect(contents[10]).toBe((3 << 4) | 2);
+
+    const decoded = decodeRadioProgram(uvk5Map, contents, uvk5Memory);
+    const channel = decoded.channels[0].radioChannel;
+    if (typeof channel !== 'object') {
+      throw new Error('expected object channel');
+    }
+    expect(channel.receiveTone).toEqual({ tone: 23, type: RadioToneType.DCS });
+    expect(channel.transmitTone).toEqual({ tone: 23, type: RadioToneType.DCS, polarity: 'R' });
+
+    const roundTrip = new Uint8Array(contents);
+    encodeRadioProgram(uvk5Map, decoded, roundTrip, uvk5Memory);
+    expect(roundTrip).toEqual(contents);
+  });
+
+  it('Kenwood dcs-index encodes reverse polarity as normal without throwing', () => {
+    const dcsList = [23, 25, 26];
+    const kenwoodMap: RadioMemoryMap = {
+      channelBindings: {
+        records: 'channels',
+        nameField: 'name',
+        receiveFrequency: 'freq',
+        transmitFrequency: 'offset',
+        receiveTone: 'ctone',
+        transmitTone: 'rtone',
+      },
+      structs: [
+        {
+          id: 'channels',
+          seek: 0,
+          count: 1,
+          stride: 32,
+          emptyWhen: { equals: 0xff },
+          clearEmpty: true,
+          fields: [
+            { id: 'freq', type: 'u32', value: { kind: 'integer' } },
+            { id: 'offset', type: 'u32', value: { kind: 'integer' } },
+            { id: 'duplex', type: 'u8', value: { kind: 'enum', values: ['', '+', '-'] } },
+            { id: 'tone_mode', type: 'u8', value: { kind: 'boolean' } },
+            { id: 'ctcss_mode', type: 'u8', value: { kind: 'boolean' } },
+            { id: 'dtcs_mode', type: 'u8', value: { kind: 'boolean' } },
+            { id: 'dtcs_code', type: 'u8', value: { kind: 'dcs-index', values: dcsList } },
+            { id: 'rtone', type: 'u8', value: { kind: 'ctcss-index', values: [885] } },
+            { id: 'ctone', type: 'u8', value: { kind: 'ctcss-index', values: [885] } },
+            { id: 'name', type: 'u8', value: { kind: 'ascii', length: 8, pad: 0 } },
+          ],
+        },
+      ],
+    };
+    const kenwoodMemory: RadioMemoryConfig = {
+      chunkSize: 32,
+      addressSize: 2,
+      addressEndianness: 'big',
+      segments: { image: { startAddress: 0, endAddress: 31 } },
+    };
+
+    const program: RadioProgram = {
+      channels: [
+        {
+          channelNumber: 0,
+          radioChannel: {
+            name: 'DCS',
+            receiveFrequency: Frequency(146_520_000),
+            transmitFrequency: Frequency(146_520_000),
+            receiveTone: { tone: 23, type: RadioToneType.DCS, polarity: 'R' },
+            transmitTone: { tone: 23, type: RadioToneType.DCS, polarity: 'R' },
+          },
+        },
+      ],
+      settings: {},
+    };
+
+    const contents = new Uint8Array(32).fill(0xff);
+    expect(() => encodeRadioProgram(kenwoodMap, program, contents, kenwoodMemory)).not.toThrow();
+
+    const bag = programToChannelSettings(kenwoodMap, program);
+    const record = (bag.channels as Record<string, unknown>[])[0] as { dtcs_code: unknown };
+    expect(record.dtcs_code).toEqual({ mode: 'dcs', code: 23, polarity: 'R' });
   });
 });
 
