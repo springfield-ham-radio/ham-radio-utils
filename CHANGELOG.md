@@ -1,3 +1,9 @@
+## [4.27.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.26.0...v4.27.0) (2026-12-19)
+
+### Features
+
+* preserve DCS polarity in memory map channels ([#65](https://github.com/springfield-ham-radio/ham-radio-utils/issues/65)) ([63a7be5](https://github.com/springfield-ham-radio/ham-radio-utils/commit/63a7be588e31a88b2f1f9991253ea1a465a9835b))
+
 ## [4.26.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.25.2...v4.26.0) (2026-12-18)
 
 ### Features
