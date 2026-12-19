@@ -243,7 +243,7 @@ function decodeRawValue(kind: RadioMemoryMapValueKind | undefined, raw: number |
       return Number.parseInt(word.toString(16), 10) * (kind.scale ?? 10);
     }
     case 'tone': {
-      const rawValue = typeof raw === 'number' ? raw : raw[0] | (raw[1] << 8);
+      let rawValue = typeof raw === 'number' ? raw : raw[0] | (raw[1] << 8);
       const ctcssMin = kind.ctcssMin ?? 0x0258;
       const reverseOffset = kind.reverseOffset ?? 0x69;
 
@@ -255,15 +255,14 @@ function decodeRawValue(kind: RadioMemoryMapValueKind | undefined, raw: number |
         return { mode: 'ctcss', value: rawValue };
       }
 
-      let index = rawValue;
       let polarity: 'N' | 'R' = 'N';
 
       if (rawValue > reverseOffset) {
-        index = rawValue - reverseOffset;
+        rawValue -= reverseOffset;
         polarity = 'R';
-      } else {
-        index = rawValue - 1;
       }
+
+      const index = rawValue - 1;
 
       const code = kind.values[index] ?? 0;
       return { mode: 'dcs', code, polarity };
