@@ -96,6 +96,99 @@ describe('collectMemoryMapUiFields', () => {
     const fields = collectMemoryMapUiFields(sampleMap);
     expect(fields.map((field) => field.fieldId)).toEqual(['squelch', 'timeout', 'calibration']);
   });
+
+  it('tags profiled struct fields, keeps dot paths, and omits the index label suffix', () => {
+    const memoryMap: RadioMemoryMap = {
+      structs: [
+        {
+          id: 'pm0',
+          seek: 0,
+          count: 6,
+          fields: [
+            {
+              id: 'pf1key',
+              type: 'u8',
+              value: { kind: 'integer', min: 0, max: 20 },
+              ui: { group: 'pm', label: 'PF1 key', widget: 'select' },
+            },
+          ],
+        },
+        {
+          id: 'pttid',
+          seek: '0x1000',
+          count: 2,
+          fields: [
+            {
+              id: 'code',
+              type: 'u8',
+              value: { kind: 'integer', min: 0, max: 9 },
+              ui: { group: 'ptt', label: 'PTT ID', widget: 'integer' },
+            },
+          ],
+        },
+      ],
+      profiles: [
+        {
+          id: 'pm',
+          label: 'Programmable Memory',
+          structs: ['pm0'],
+          slots: ['PM0 (OFF)', 'PM1', 'PM2', 'PM3', 'PM4', 'PM5'],
+        },
+      ],
+    };
+
+    const fields = collectMemoryMapUiFields(memoryMap);
+    const profiled = fields.filter((field) => field.structId === 'pm0');
+    const other = fields.filter((field) => field.structId === 'pttid');
+
+    expect(profiled.map((field) => field.path)).toEqual([
+      'pm0.0.pf1key',
+      'pm0.1.pf1key',
+      'pm0.2.pf1key',
+      'pm0.3.pf1key',
+      'pm0.4.pf1key',
+      'pm0.5.pf1key',
+    ]);
+    expect(profiled.every((field) => field.profileId === 'pm')).toBe(true);
+    expect(profiled.map((field) => field.ui.label)).toEqual([
+      'PF1 key',
+      'PF1 key',
+      'PF1 key',
+      'PF1 key',
+      'PF1 key',
+      'PF1 key',
+    ]);
+
+    expect(other.map((field) => field.path)).toEqual(['pttid.0.code', 'pttid.1.code']);
+    expect(other.every((field) => field.profileId === undefined)).toBe(true);
+    expect(other.map((field) => field.ui.label)).toEqual(['PTT ID 1', 'PTT ID 2']);
+  });
+
+  it('keeps the index label suffix and omits profileId when profiles are absent', () => {
+    const memoryMap: RadioMemoryMap = {
+      structs: [
+        {
+          id: 'pm0',
+          seek: 0,
+          count: 2,
+          fields: [
+            {
+              id: 'pf1key',
+              type: 'u8',
+              value: { kind: 'integer', min: 0, max: 20 },
+              ui: { group: 'pm', label: 'PF1 key', widget: 'select' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const fields = collectMemoryMapUiFields(memoryMap);
+
+    expect(fields.map((field) => field.path)).toEqual(['pm0.0.pf1key', 'pm0.1.pf1key']);
+    expect(fields.every((field) => field.profileId === undefined)).toBe(true);
+    expect(fields.map((field) => field.ui.label)).toEqual(['PF1 key 1', 'PF1 key 2']);
+  });
 });
 
 describe('collectChannelMemoryMapUiFields', () => {

@@ -27,6 +27,12 @@
       "items": {
         "$ref": "#/definitions/group"
       }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/profile"
+      }
     }
   },
   "definitions": {
@@ -196,7 +202,39 @@
         "storageOffset": {
           "type": "number",
           "description": "Added to the stored integer before dividing by scale for display; subtracted after round(display × scale) on encode. EEPROM bytes are unchanged (e.g. -1000000 shows 1 MHz below the stored Hz word)."
-        }
+        },
+        "profileId": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "profileNameSource": {
+      "type": "object",
+      "required": ["struct", "field", "startIndex"],
+      "properties": {
+        "struct": { "type": "string", "minLength": 1 },
+        "field": { "type": "string", "minLength": 1 },
+        "startIndex": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "required": ["id", "label", "structs", "slots"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "structs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "activeField": { "type": "string", "minLength": 1 },
+        "nameSource": { "$ref": "#/definitions/profileNameSource" }
       },
       "additionalProperties": false
     },
