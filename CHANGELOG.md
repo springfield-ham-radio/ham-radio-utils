@@ -1,3 +1,9 @@
+## [4.28.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.27.0...v4.28.0) (2026-12-21)
+
+### Features
+
+* support memory-map profiles in UI fields and schema ([#71](https://github.com/springfield-ham-radio/ham-radio-utils/issues/71)) ([a6ce3cb](https://github.com/springfield-ham-radio/ham-radio-utils/commit/a6ce3cb6dacf81df079a85baed3845f819a01e56))
+
 ## [4.27.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.26.0...v4.27.0) (2026-12-19)
 
 ### Features
