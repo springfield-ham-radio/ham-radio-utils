@@ -54,14 +54,16 @@ export class SchemaValidator {
     }
 
     const specialsErrors = memoryMapSpecialsConsistencyErrors(memoryMap);
+    const profileErrors = memoryMapProfilesConsistencyErrors(memoryMap);
+    const errors = [...specialsErrors, ...profileErrors];
 
-    if (specialsErrors.length === 0) {
+    if (errors.length === 0) {
       return schemaResult;
     }
 
     return {
       valid: false,
-      errors: specialsErrors,
+      errors,
     };
   }
 
@@ -115,4 +117,48 @@ function baudRateMembershipErrors(config: unknown): string[] {
   }
 
   return ['/serialConfig/baudRate: must be included in baudRates'];
+}
+
+/**
+ * Semantic checks for `profiles`: unique ids and struct ids that exist on the map.
+ */
+function memoryMapProfilesConsistencyErrors(memoryMap: unknown): string[] {
+  if (!isRecord(memoryMap) || !Array.isArray(memoryMap.profiles) || !Array.isArray(memoryMap.structs)) {
+    return [];
+  }
+
+  const structIds = new Set<string>();
+
+  for (const struct of memoryMap.structs) {
+    if (isRecord(struct) && typeof struct.id === 'string') {
+      structIds.add(struct.id);
+    }
+  }
+
+  const seenIds = new Set<string>();
+  const errors: string[] = [];
+
+  for (let index = 0; index < memoryMap.profiles.length; index += 1) {
+    const profile = memoryMap.profiles[index];
+
+    if (!isRecord(profile) || typeof profile.id !== 'string' || !Array.isArray(profile.structs)) {
+      continue;
+    }
+
+    if (seenIds.has(profile.id)) {
+      errors.push(`/profiles/${index}/id: duplicate profile id "${profile.id}"`);
+    } else {
+      seenIds.add(profile.id);
+    }
+
+    for (let structIndex = 0; structIndex < profile.structs.length; structIndex += 1) {
+      const structId = profile.structs[structIndex];
+
+      if (typeof structId === 'string' && !structIds.has(structId)) {
+        errors.push(`/profiles/${index}/structs/${structIndex}: struct "${structId}" not found`);
+      }
+    }
+  }
+
+  return errors;
 }

@@ -52,8 +52,24 @@ export interface RadioMemoryMapUiField {
   structId: string;
   fieldId: string;
   arrayIndex?: number;
+  /** Profile id when this field's struct is listed in `memoryMap.profiles`. */
+  profileId?: string;
   ui: RadioMemoryMapFieldUiWithStorage;
   value?: RadioMemoryMapValueKind;
+}
+
+function profileIdsByStructId(memoryMap: RadioMemoryMap): Map<string, string> {
+  const ids = new Map<string, string>();
+
+  for (const profile of memoryMap.profiles ?? []) {
+    for (const structId of profile.structs) {
+      if (!ids.has(structId)) {
+        ids.set(structId, profile.id);
+      }
+    }
+  }
+
+  return ids;
 }
 
 function channelBoundFieldIds(memoryMap: RadioMemoryMap): Set<string> {
@@ -86,6 +102,7 @@ function channelBoundFieldIds(memoryMap: RadioMemoryMap): Set<string> {
 export function collectMemoryMapUiFields(memoryMap: RadioMemoryMap): RadioMemoryMapUiField[] {
   const fields: RadioMemoryMapUiField[] = [];
   const channelStructIds = new Set<string>();
+  const profileIds = profileIdsByStructId(memoryMap);
 
   if (memoryMap.channelBindings) {
     channelStructIds.add(memoryMap.channelBindings.records);
@@ -105,6 +122,7 @@ export function collectMemoryMapUiFields(memoryMap: RadioMemoryMap): RadioMemory
     }
 
     const count = struct.count ?? 1;
+    const profileId = profileIds.get(struct.id);
 
     for (let index = 0; index < count; index += 1) {
       for (const field of struct.fields) {
@@ -116,7 +134,7 @@ export function collectMemoryMapUiFields(memoryMap: RadioMemoryMap): RadioMemory
           count > 1 ? `${struct.id}.${index}.${field.id}` : `${struct.id}.${field.id}`;
 
         const label =
-          count > 1 && field.ui.label.indexOf('%') === -1
+          count > 1 && !profileId && field.ui.label.indexOf('%') === -1
             ? `${field.ui.label} ${index + 1}`
             : field.ui.label;
 
@@ -125,6 +143,7 @@ export function collectMemoryMapUiFields(memoryMap: RadioMemoryMap): RadioMemory
           structId: struct.id,
           fieldId: field.id,
           arrayIndex: count > 1 ? index : undefined,
+          ...(profileId ? { profileId } : {}),
           ui: { ...field.ui, label },
           value: field.value,
         });

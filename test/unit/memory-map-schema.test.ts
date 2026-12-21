@@ -573,3 +573,186 @@ describe('memory-map schema splitTones bindings', () => {
     ).toBe(false);
   });
 });
+
+describe('memory-map schema profiles', () => {
+  const validator = new SchemaValidator();
+  const baseStructs = [
+    {
+      id: 'pm0',
+      seek: 0,
+      count: 6,
+      fields: [
+        {
+          id: 'pf1key',
+          type: 'u8',
+          ui: { group: 'pm', label: 'PF1 key', widget: 'select', profileId: 'pm' },
+        },
+      ],
+    },
+    {
+      id: 'pmNames',
+      seek: '0x1000',
+      count: 5,
+      fields: [{ id: 'pmname', type: 'u8', value: { kind: 'ascii', length: 8 } }],
+    },
+  ];
+
+  it('accepts a minimal profiles array and ui.profileId', () => {
+    const result = validator.validateMemoryMap({
+      structs: baseStructs,
+      profiles: [
+        {
+          id: 'pm',
+          label: 'Programmable Memory',
+          structs: ['pm0'],
+          slots: ['PM0 (OFF)', 'PM1', 'PM2', 'PM3', 'PM4', 'PM5'],
+        },
+      ],
+    });
+
+    expect(result.valid, result.errors?.join('; ')).toBe(true);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('accepts a full profile with activeField and nameSource', () => {
+    const result = validator.validateMemoryMap({
+      structs: baseStructs,
+      profiles: [
+        {
+          id: 'pm',
+          label: 'Programmable Memory',
+          structs: ['pm0', 'pmNames'],
+          slots: ['PM0 (OFF)', 'PM1', 'PM2', 'PM3', 'PM4', 'PM5'],
+          activeField: 'block1.pmrecall',
+          nameSource: { struct: 'pmNames', field: 'pmname', startIndex: 1 },
+        },
+      ],
+    });
+
+    expect(result.valid, result.errors?.join('; ')).toBe(true);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('rejects invalid profile shapes', () => {
+    const withProfile = (profile: Record<string, unknown>) => ({
+      structs: baseStructs,
+      profiles: [profile],
+    });
+    const validProfile = {
+      id: 'pm',
+      label: 'Programmable Memory',
+      structs: ['pm0'],
+      slots: ['PM0 (OFF)'],
+    };
+
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, id: undefined })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, label: undefined })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, structs: undefined })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, slots: undefined })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, id: '' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, structs: [] })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, slots: [] })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, structs: [''] })).valid).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, extra: true })).valid).toBe(false);
+    expect(
+      validator.validateMemoryMap(
+        withProfile({
+          ...validProfile,
+          nameSource: { struct: 'pmNames', field: 'pmname' },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(
+      validator.validateMemoryMap(
+        withProfile({
+          ...validProfile,
+          nameSource: { struct: 'pmNames', field: 'pmname', startIndex: -1 },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(
+      validator.validateMemoryMap(
+        withProfile({
+          ...validProfile,
+          nameSource: { struct: 'pmNames', field: 'pmname', startIndex: 1.5 },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(
+      validator.validateMemoryMap(
+        withProfile({
+          ...validProfile,
+          nameSource: { struct: '', field: 'pmname', startIndex: 0 },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(
+      validator.validateMemoryMap(
+        withProfile({
+          ...validProfile,
+          nameSource: { struct: 'pmNames', field: 'pmname', startIndex: 1, extra: true },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(validator.validateMemoryMap(withProfile({ ...validProfile, activeField: '' })).valid).toBe(false);
+  });
+
+  it('rejects an empty ui.profileId', () => {
+    const result = validator.validateMemoryMap({
+      structs: [
+        {
+          id: 'pm0',
+          seek: 0,
+          fields: [
+            {
+              id: 'pf1key',
+              type: 'u8',
+              ui: { group: 'pm', label: 'PF1 key', widget: 'select', profileId: '' },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes('profileId'))).toBe(true);
+  });
+
+  it('rejects duplicate profile ids and unknown struct ids', () => {
+    const duplicate = validator.validateMemoryMap({
+      structs: baseStructs,
+      profiles: [
+        {
+          id: 'pm',
+          label: 'Programmable Memory',
+          structs: ['pm0'],
+          slots: ['PM0 (OFF)'],
+        },
+        {
+          id: 'pm',
+          label: 'Other',
+          structs: ['pmNames'],
+          slots: ['PM1'],
+        },
+      ],
+    });
+
+    expect(duplicate.valid).toBe(false);
+    expect(duplicate.errors!.some((error) => error.includes('duplicate profile id'))).toBe(true);
+
+    const unknown = validator.validateMemoryMap({
+      structs: baseStructs,
+      profiles: [
+        {
+          id: 'pm',
+          label: 'Programmable Memory',
+          structs: ['missing'],
+          slots: ['PM0 (OFF)'],
+        },
+      ],
+    });
+
+    expect(unknown.valid).toBe(false);
+    expect(unknown.errors!.some((error) => error.includes('struct "missing" not found'))).toBe(true);
+  });
+});
