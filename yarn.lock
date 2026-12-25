@@ -1496,13 +1496,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@springfield/ham-radio-api@npm:^18.11.0":
-  version: 18.11.0
-  resolution: "@springfield/ham-radio-api@npm:18.11.0"
+"@springfield/ham-radio-api@npm:^18.13.0":
+  version: 18.13.0
+  resolution: "@springfield/ham-radio-api@npm:18.13.0"
   dependencies:
     loglayer: "npm:^9.4.0"
     ts-brand: "npm:^0.2.0"
-  checksum: 10c0/739903d8f09a14a94a5c4a99eea74c67ed64fd83a37c2455864346343c78c7fd737075679a92b3d4e3eb7bf5a7b58aeaa4eec18c00efe49924d7ccecf73ad117
+  checksum: 10c0/8c0b9647bf03e21917dffdad4ef9adcbd5c6d815f02662106a7c191980bd11f7ddbc00482b33ea23ab314ccd88cdb218a2009f38a302c4a28ed7a7dfd059fce1
   languageName: node
   linkType: hard
 
@@ -1516,7 +1516,7 @@ __metadata:
     "@semantic-release/git": "npm:12.0.0"
     "@semantic-release/github": "npm:13.0.0"
     "@semantic-release/npm": "npm:14.0.0"
-    "@springfield/ham-radio-api": "npm:^18.11.0"
+    "@springfield/ham-radio-api": "npm:^18.13.0"
     "@types/node": "npm:26.6.12"
     "@types/sprintf-js": "npm:1.1.4"
     ajv: "npm:^8.20.0"
