@@ -360,6 +360,34 @@ describe('memory-map schema groups', () => {
   });
 });
 
+describe('memory-map schema struct ui', () => {
+  const validator = new SchemaValidator();
+  const structWithUi = (ui: Record<string, unknown>) => ({
+    structs: [
+      {
+        id: 'settings',
+        seek: 0,
+        ui,
+        fields: [{ id: 'squelch', type: 'u8' }],
+      },
+    ],
+  });
+
+  it('accepts a struct with ui.label and ui.group', () => {
+    const result = validator.validateMemoryMap(structWithUi({ label: 'Programmable Memory', group: 'pm' }));
+
+    expect(result.valid, result.errors?.join('; ')).toBe(true);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('rejects an empty ui.label, a non-string label or group, and an unknown ui key', () => {
+    expect(validator.validateMemoryMap(structWithUi({ label: '' })).valid).toBe(false);
+    expect(validator.validateMemoryMap(structWithUi({ label: 1 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(structWithUi({ group: 1 })).valid).toBe(false);
+    expect(validator.validateMemoryMap(structWithUi({ extra: true })).valid).toBe(false);
+  });
+});
+
 describe('memory-map schema integer value scale', () => {
   const validator = new SchemaValidator();
   const baseStruct = {
