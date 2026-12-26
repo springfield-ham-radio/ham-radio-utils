@@ -1,3 +1,9 @@
+## [4.29.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.28.0...v4.29.0) (2026-12-26)
+
+### Features
+
+* **memory:** add optional struct ui metadata to memory-map schema ([#75](https://github.com/springfield-ham-radio/ham-radio-utils/issues/75)) ([a73bd75](https://github.com/springfield-ham-radio/ham-radio-utils/commit/a73bd756d6276908ec54b9f1dd7bb597336a9894))
+
 ## [4.28.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.27.0...v4.28.0) (2026-12-21)
 
 ### Features
