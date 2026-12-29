@@ -3,6 +3,7 @@ import type {
   RadioMemoryMap,
   RadioMemoryMapField,
   RadioMemoryMapStruct,
+  RadioMemoryMapToneValue,
   RadioMemoryMapValueKind,
   RadioSettings,
   RadioSettingValue,
@@ -113,6 +114,25 @@ export function structInstanceAddress(struct: RadioMemoryMapStruct, instanceInde
   const stride = struct.stride ?? 0;
   const groupSize = struct.groupSize;
 
+  if (struct.firstGroup && groupSize) {
+    const { size, pad } = struct.firstGroup;
+
+    if (instanceIndex < size) {
+      return seek + instanceIndex * stride;
+    }
+
+    const rest = instanceIndex - size;
+    const groupPad = struct.groupPad ?? 0;
+
+    return (
+      seek +
+      size * stride +
+      pad +
+      Math.floor(rest / groupSize) * (stride * groupSize + groupPad) +
+      (rest % groupSize) * stride
+    );
+  }
+
   if (!groupSize) {
     return seek + instanceIndex * stride;
   }
@@ -169,6 +189,188 @@ function encodeAscii(
   }
 
   return bytes;
+}
+
+function isBcdDigit(digit: number): boolean {
+  return digit <= 9;
+}
+
+/**
+ * Low byte first, from the field's bytes in memory order. High byte `< 0x80` is
+ * CTCSS (4 BCD digits, tenths of a Hz); `0x80–0xBF` DCS normal and `0xC0–0xFE`
+ * DCS inverted, hundreds digit `hi & 0x0F`. Anything else decodes as none.
+ */
+function decodeBcdTone(raw: number | number[]): RadioMemoryMapToneValue {
+  if (typeof raw === 'number' || raw.length < 2) {
+    return { mode: 'none' };
+  }
+
+  const [lo, hi] = raw;
+  const digits = [hi >> 4, hi & 0x0f, lo >> 4, lo & 0x0f];
+
+  if ((lo === 0 && hi === 0) || hi === 0xff) {
+    return { mode: 'none' };
+  }
+
+  if (hi < 0x80) {
+    if (!digits.every(isBcdDigit)) {
+      return { mode: 'none' };
+    }
+
+    return { mode: 'ctcss', value: digits[0] * 1000 + digits[1] * 100 + digits[2] * 10 + digits[3] };
+  }
+
+  const [, hundreds, tens, ones] = digits;
+
+  if (![hundreds, tens, ones].every(isBcdDigit)) {
+    return { mode: 'none' };
+  }
+
+  return { mode: 'dcs', code: hundreds * 100 + tens * 10 + ones, polarity: hi >= 0xc0 ? 'R' : 'N' };
+}
+
+function pagedOnlyFeature(struct: RadioMemoryMapStruct): string | undefined {
+  if (struct.firstGroup) {
+    return 'firstGroup';
+  }
+
+  if (struct.countFrom !== undefined) {
+    return 'countFrom';
+  }
+
+  if (struct.emptyWhen && 'offset' in struct.emptyWhen) {
+    return 'emptyWhen.offset';
+  }
+
+  if (Array.isArray(struct.emptyWhen?.equals)) {
+    return 'a list emptyWhen.equals';
+  }
+
+  if (struct.fields.some((field) => field.value?.kind === 'bcd-tone')) {
+    return 'bcd-tone';
+  }
+
+  return undefined;
+}
+
+function assertPagedFeaturesAllowed(memoryMap: RadioMemoryMap): void {
+  for (const struct of memoryMap.structs) {
+    if (struct.firstGroup && !struct.groupSize) {
+      throw new Error(`struct "${struct.id}" firstGroup requires groupSize`);
+    }
+
+    const feature = memoryMap.pageTable ? undefined : pagedOnlyFeature(struct);
+
+    if (feature) {
+      throw new Error(`struct "${struct.id}" uses ${feature} without pageTable`);
+    }
+  }
+}
+
+/** Bytes one instance spans: `stride`, or the fields laid out the way decode reads them. */
+function structRecordByteLength(struct: RadioMemoryMapStruct): number {
+  if (struct.stride !== undefined) {
+    return struct.stride;
+  }
+
+  let length = 0;
+  let bits = 0;
+
+  for (const field of struct.fields) {
+    if (field.type === 'bits') {
+      bits += field.width ?? 1;
+      continue;
+    }
+
+    length += Math.ceil(bits / 8) + fieldByteLength(field);
+    bits = 0;
+  }
+
+  return length + Math.ceil(bits / 8);
+}
+
+function usedLogicalPages(memoryMap: RadioMemoryMap, pageSize: number): Set<number> {
+  const pages = new Set<number>();
+
+  const addRange = (start: number, end: number): void => {
+    for (let page = Math.floor(start / pageSize); page <= Math.floor((end - 1) / pageSize); page += 1) {
+      pages.add(page);
+    }
+  };
+
+  for (const struct of memoryMap.structs) {
+    const lastInstance = structInstanceAddress(struct, (struct.count ?? 1) - 1);
+    addRange(structInstanceAddress(struct, 0), lastInstance + Math.max(1, structRecordByteLength(struct)));
+
+    if (struct.countFrom !== undefined) {
+      const countFrom = parseSeekAddress(struct.countFrom);
+      addRange(countFrom, countFrom + 2);
+    }
+  }
+
+  return pages;
+}
+
+/**
+ * Copy the page tagged `t` in the `pageTable` segment to logical address `t * pageSize`.
+ * Untagged logical pages read as 0xFF. Returns a config under which every logical
+ * address is its own buffer offset.
+ */
+function pagedLogicalImage(
+  memoryMap: RadioMemoryMap,
+  pageTable: NonNullable<RadioMemoryMap['pageTable']>,
+  contents: Uint8Array,
+  memoryConfig: RadioMemoryConfig,
+): { contents: Uint8Array; memoryConfig: RadioMemoryConfig } {
+  const { segment: segmentName, pageSize, tagOffset } = pageTable;
+  const segment = memoryConfig.segments[segmentName];
+
+  if (!segment) {
+    throw new Error(`pageTable segment "${segmentName}" is not in memoryConfig.segments`);
+  }
+
+  if (tagOffset >= pageSize) {
+    throw new Error(`pageTable tagOffset ${tagOffset} is outside the ${pageSize}-byte page`);
+  }
+
+  const segmentOffset = radioAddressToBufferOffset(segment.startAddress, memoryConfig, contents.length);
+  const segmentLength = segment.endAddress - segment.startAddress + 1;
+
+  if (segmentOffset + segmentLength > contents.length) {
+    throw new Error(`pageTable segment "${segmentName}" extends past the memory image`);
+  }
+
+  if (segmentLength % pageSize !== 0) {
+    throw new Error(`pageTable segment "${segmentName}" is not a whole number of ${pageSize}-byte pages`);
+  }
+
+  const usedPages = usedLogicalPages(memoryMap, pageSize);
+  const pageByTag = new Map<number, number>();
+
+  for (let pageStart = segmentOffset; pageStart < segmentOffset + segmentLength; pageStart += pageSize) {
+    const tag = contents[pageStart + tagOffset];
+
+    if (!usedPages.has(tag)) {
+      continue;
+    }
+
+    if (pageByTag.has(tag)) {
+      throw new Error(`page tag 0x${tag.toString(16)} appears on more than one page in segment "${segmentName}"`);
+    }
+
+    pageByTag.set(tag, pageStart);
+  }
+
+  const logical = new Uint8Array(256 * pageSize).fill(0xff);
+
+  for (const [tag, pageStart] of pageByTag) {
+    logical.set(contents.subarray(pageStart, pageStart + pageSize), tag * pageSize);
+  }
+
+  return {
+    contents: logical,
+    memoryConfig: { ...memoryConfig, segments: { [segmentName]: { startAddress: 0, endAddress: logical.length - 1 } } },
+  };
 }
 
 function decodeRawValue(kind: RadioMemoryMapValueKind | undefined, raw: number | number[]): RadioSettingValue {
@@ -277,6 +479,8 @@ function decodeRawValue(kind: RadioMemoryMapValueKind | undefined, raw: number |
       const code = kind.values[index] ?? 0;
       return { mode: 'dcs', code, polarity: 'N' };
     }
+    case 'bcd-tone':
+      return decodeBcdTone(raw);
     default: {
       const exhaustive: never = kind;
       return exhaustive;
@@ -413,6 +617,8 @@ function encodeRawValue(
       const index = kind.values.indexOf(code);
       return encodeInteger(index >= 0 ? index : 0, byteLength);
     }
+    case 'bcd-tone':
+      throw new Error('bcd-tone encode is not supported');
     default: {
       const exhaustive: never = kind;
       return exhaustive;
@@ -667,6 +873,29 @@ function encodeStruct(
   }
 }
 
+function emptyWhenMatches(byte: number, equals: number | number[]): boolean {
+  if (Array.isArray(equals)) {
+    return equals.includes(byte);
+  }
+
+  return byte === equals;
+}
+
+/** Slots in use: the little-endian u16 at `countFrom`, clamped to `count`. */
+function usedSlotCount(struct: RadioMemoryMapStruct, contents: Uint8Array, memoryConfig: RadioMemoryConfig): number {
+  const count = struct.count ?? 1;
+
+  if (struct.countFrom === undefined) {
+    return count;
+  }
+
+  const address = parseSeekAddress(struct.countFrom);
+  const lo = readByte(contents, bufferOffsetFor(address, memoryConfig, contents));
+  const hi = readByte(contents, bufferOffsetFor(address + 1, memoryConfig, contents));
+
+  return Math.min(count, lo | (hi << 8));
+}
+
 function isStructInstanceEmpty(
   struct: RadioMemoryMapStruct,
   contents: Uint8Array,
@@ -678,8 +907,10 @@ function isStructInstanceEmpty(
   }
 
   const base = structInstanceAddress(struct, instanceIndex);
-  const firstByte = readByte(contents, bufferOffsetFor(base, memoryConfig, contents));
-  return firstByte === struct.emptyWhen.equals;
+  const offset = struct.emptyWhen.offset ?? 0;
+  const probeByte = readByte(contents, bufferOffsetFor(base + offset, memoryConfig, contents));
+
+  return emptyWhenMatches(probeByte, struct.emptyWhen.equals);
 }
 
 function clearStructInstance(
@@ -732,12 +963,13 @@ function structUsesArrayShape(memoryMap: RadioMemoryMap, struct: RadioMemoryMapS
 
 /**
  * Decode radio-wide settings from a memory image using a JSON memory map.
+ * With `pageTable`, every `seek` and `countFrom` is a logical address.
  */
-export function decodeMemoryMap(
-  memoryMap: RadioMemoryMap,
-  contents: Uint8Array,
-  memoryConfig: RadioMemoryConfig,
-): RadioSettings {
+export function decodeMemoryMap(memoryMap: RadioMemoryMap, contents: Uint8Array, memoryConfig: RadioMemoryConfig): RadioSettings {
+  assertPagedFeaturesAllowed(memoryMap);
+
+  const { contents: decodeContents, memoryConfig: decodeConfig } = memoryMap.pageTable ? pagedLogicalImage(memoryMap, memoryMap.pageTable, contents, memoryConfig) : { contents, memoryConfig };
+
   const settings: RadioSettings = {};
 
   for (const struct of memoryMap.structs) {
@@ -745,18 +977,19 @@ export function decodeMemoryMap(
 
     if (structUsesArrayShape(memoryMap, struct)) {
       const items: RadioSettingValue[] = [];
+      const used = usedSlotCount(struct, decodeContents, decodeConfig);
 
       for (let index = 0; index < count; index += 1) {
-        if (isStructInstanceEmpty(struct, contents, memoryConfig, index)) {
+        if (index >= used || isStructInstanceEmpty(struct, decodeContents, decodeConfig, index)) {
           items.push(null);
         } else {
-          items.push(decodeStruct(struct, contents, memoryConfig, index));
+          items.push(decodeStruct(struct, decodeContents, decodeConfig, index));
         }
       }
 
       settings[struct.id] = items;
     } else {
-      settings[struct.id] = decodeStruct(struct, contents, memoryConfig, 0);
+      settings[struct.id] = decodeStruct(struct, decodeContents, decodeConfig, 0);
     }
   }
 
@@ -765,7 +998,7 @@ export function decodeMemoryMap(
 
 /**
  * Encode radio-wide settings into an existing memory image in place.
- * Returns the same buffer for convenience.
+ * Returns the same buffer for convenience. With `pageTable` the image is returned unchanged.
  */
 export function encodeMemoryMap(
   memoryMap: RadioMemoryMap,
@@ -773,6 +1006,12 @@ export function encodeMemoryMap(
   contents: Uint8Array,
   memoryConfig: RadioMemoryConfig,
 ): Uint8Array {
+  assertPagedFeaturesAllowed(memoryMap);
+
+  if (memoryMap.pageTable) {
+    return contents;
+  }
+
   for (const struct of memoryMap.structs) {
     const count = struct.count ?? 1;
     const value = settings[struct.id];

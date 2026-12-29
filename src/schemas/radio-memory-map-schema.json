@@ -33,6 +33,18 @@
       "items": {
         "$ref": "#/definitions/profile"
       }
+    },
+    "pageTable": {
+      "$ref": "#/definitions/pageTable"
+    }
+  },
+  "if": { "required": ["pageTable"] },
+  "else": {
+    "properties": {
+      "structs": {
+        "type": "array",
+        "items": { "$ref": "#/definitions/unpagedStruct" }
+      }
     }
   },
   "definitions": {
@@ -121,9 +133,67 @@
       "type": "object",
       "required": ["equals"],
       "properties": {
-        "equals": { "type": "integer", "minimum": 0, "maximum": 255 }
+        "offset": { "type": "integer", "minimum": 0 },
+        "equals": {
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          ]
+        }
       },
       "additionalProperties": false
+    },
+    "pageTable": {
+      "type": "object",
+      "required": ["segment", "pageSize", "tagOffset"],
+      "additionalProperties": false,
+      "properties": {
+        "segment": { "type": "string", "minLength": 1 },
+        "pageSize": { "type": "integer", "minimum": 1 },
+        "tagOffset": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "firstGroup": {
+      "type": "object",
+      "required": ["size", "pad"],
+      "additionalProperties": false,
+      "properties": {
+        "size": { "type": "integer", "minimum": 1 },
+        "pad": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unpagedStruct": {
+      "description": "Paged-only struct keys and kinds, rejected when the map has no pageTable",
+      "type": "object",
+      "properties": {
+        "firstGroup": false,
+        "countFrom": false,
+        "emptyWhen": {
+          "type": "object",
+          "properties": {
+            "offset": false,
+            "equals": { "type": "integer" }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "object",
+                "properties": {
+                  "kind": { "not": { "const": "bcd-tone" } }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "group": {
       "type": "object",
@@ -367,6 +437,14 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "bcd-tone" }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -401,9 +479,14 @@
         "stride": { "type": "integer", "minimum": 1 },
         "groupSize": { "type": "integer", "minimum": 1 },
         "groupPad": { "type": "integer", "minimum": 0 },
+        "countFrom": { "$ref": "#/definitions/seek" },
+        "firstGroup": { "$ref": "#/definitions/firstGroup" },
         "emptyWhen": { "$ref": "#/definitions/emptyWhen" },
         "clearEmpty": { "type": "boolean" },
         "ui": { "$ref": "#/definitions/structUi" }
+      },
+      "dependencies": {
+        "firstGroup": ["groupSize"]
       },
       "additionalProperties": false
     },

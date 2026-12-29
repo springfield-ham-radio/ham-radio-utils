@@ -3,6 +3,7 @@ import { compareDriverVersions, assertStrictSemver } from '../pack/driver-semver
 import type { ValidationResult } from './schema-validator.js';
 
 const MIN_ADR_API_VERSION = '18.8.0';
+const MIN_VARIABLE_LENGTH_API_VERSION = '18.14.0';
 const CATALOGUE_TEST = new TextEncoder().encode('123456789');
 const CRC_HEX = /^0x[0-9a-f]+$/i;
 
@@ -817,14 +818,42 @@ function usesAdr0014Features(config: JsonRecord): boolean {
   return false;
 }
 
-function lintMinApiVersion(config: JsonRecord, errors: string[]): void {
-  if (!usesAdr0014Features(config)) {
-    return;
+/** Matches ham-radio-driver `replyLengthHeaderSize()`: one or more literals, untyped `$length`, `$data`. */
+function isVariableLengthUnframedExchange(expect: unknown, framed: unknown, hasConfigFraming: boolean): boolean {
+  if (runsFramed(hasConfigFraming, framed)) {
+    return false;
   }
 
+  if (!Array.isArray(expect) || expect.length < 3) {
+    return false;
+  }
+
+  if (expect[expect.length - 1] !== '$data' || expect[expect.length - 2] !== '$length') {
+    return false;
+  }
+
+  return expect.slice(0, -2).every(isLiteralByteToken);
+}
+
+/** Top-level `readMemory` / `writeMemory` exchanges only; the driver skips `ack` and `onError`. */
+function configUsesVariableLengthExchange(config: JsonRecord): boolean {
+  const hasConfigFraming = isRecord(config.framing);
+
+  return (['readMemory', 'writeMemory'] as const).some((phase) =>
+    (Array.isArray(config[phase]) ? config[phase] : []).some((step) => isExchangeStep(step) && isVariableLengthUnframedExchange(step.expect, step.framed, hasConfigFraming)),
+  );
+}
+
+function checkMinApiVersionFloor(
+  config: JsonRecord,
+  floor: string,
+  whenMessage: string,
+  errors: string[],
+): void {
   const minApiVersion = config.minApiVersion;
+
   if (typeof minApiVersion !== 'string' || minApiVersion.length === 0) {
-    errors.push(pathError('/minApiVersion', `required and must be >= ${MIN_ADR_API_VERSION} when using ADR 0014 features`));
+    errors.push(pathError('/minApiVersion', `required and must be >= ${floor} ${whenMessage}`));
     return;
   }
 
@@ -835,8 +864,23 @@ function lintMinApiVersion(config: JsonRecord, errors: string[]): void {
     return;
   }
 
-  if (compareDriverVersions(minApiVersion, MIN_ADR_API_VERSION) < 0) {
-    errors.push(pathError('/minApiVersion', `must be >= ${MIN_ADR_API_VERSION} when using ADR 0014 features`));
+  if (compareDriverVersions(minApiVersion, floor) < 0) {
+    errors.push(pathError('/minApiVersion', `must be >= ${floor} ${whenMessage}`));
+  }
+}
+
+function lintMinApiVersion(config: JsonRecord, errors: string[]): void {
+  if (usesAdr0014Features(config)) {
+    checkMinApiVersionFloor(config, MIN_ADR_API_VERSION, 'when using ADR 0014 features', errors);
+  }
+
+  if (configUsesVariableLengthExchange(config)) {
+    checkMinApiVersionFloor(
+      config,
+      MIN_VARIABLE_LENGTH_API_VERSION,
+      'when using variable-length unframed exchange replies',
+      errors,
+    );
   }
 }
 
