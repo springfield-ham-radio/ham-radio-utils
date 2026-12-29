@@ -2,6 +2,12 @@
 
 Shared utilities for HamBench: memory-map codec, band plan, Callook license-class mapping, schema validation, protocol framing codec, and test helpers.
 
+## Memory maps
+
+Maps may declare `pageTable` to decode paged flash into a temporary logical buffer (decode only; encode leaves the raw image unchanged). `firstGroup`, `countFrom`, list `emptyWhen.equals`, `emptyWhen.offset`, and `bcd-tone` are allowed only with `pageTable`. See [memory-map.md](https://springfield-ham-radio.github.io/ham-radio-docs/developer/protocols/memory-map.html#paged-flash) in ham-radio-docs.
+
+Protocol configs that use a top-level unframed exchange shaped `[literals, "$length", "$data"]` must set `minApiVersion` to **18.14.0**; `protocolLintErrors()` enforces it.
+
 Docs: [HamBench developer docs](https://springfield-ham-radio.github.io/ham-radio-docs/developer/) · [License lookup](https://springfield-ham-radio.github.io/ham-radio-docs/developer/license-lookup.html) · [Build a beta driver](https://springfield-ham-radio.github.io/ham-radio-docs/developer/beta-driver.html)
 
 ## Framing

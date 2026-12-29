@@ -784,3 +784,59 @@ describe('memory-map schema profiles', () => {
     expect(unknown.errors!.some((error) => error.includes('struct "missing" not found'))).toBe(true);
   });
 });
+
+describe('memory-map schema paged fields', () => {
+  const pagedMap = {
+    pageTable: { segment: 'mainConfig', pageSize: 4096, tagOffset: 4095 },
+    structs: [
+      {
+        id: 'channels',
+        seek: '0x12010',
+        count: 2,
+        stride: 48,
+        firstGroup: { size: 1, pad: 0 },
+        groupSize: 2,
+        groupPad: 0,
+        countFrom: '0x12000',
+        emptyWhen: { offset: 19, equals: [0, 255] },
+        fields: [{ id: 'rxTone', type: 'u16', value: { kind: 'bcd-tone' } }],
+      },
+    ],
+  };
+
+  it('accepts paged-only fields when pageTable is set', () => {
+    const validator = new SchemaValidator();
+    expect(validator.validateMemoryMap(pagedMap).valid).toBe(true);
+  });
+
+  it.each([
+    ['firstGroup', { firstGroup: { size: 1, pad: 0 }, groupSize: 2 }],
+    ['countFrom', { countFrom: '0x12000' }],
+    ['emptyWhen.offset', { emptyWhen: { offset: 0, equals: 255 } }],
+    ['list emptyWhen.equals', { emptyWhen: { equals: [0, 255] } }],
+    ['bcd-tone', { fields: [{ id: 'rxTone', type: 'u16', value: { kind: 'bcd-tone' } }] }],
+  ])('rejects %s without pageTable', (_label, extra) => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap({
+      structs: [
+        {
+          id: 'channels',
+          seek: 0,
+          fields: [{ id: 'name', type: 'u8', value: { kind: 'ascii', length: 8 } }],
+          ...extra,
+        },
+      ],
+    });
+    expect(result.valid).toBe(false);
+  });
+
+  it('rejects tagOffset outside the page', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap({
+      pageTable: { segment: 'main', pageSize: 4096, tagOffset: 4096 },
+      structs: [{ id: 's', seek: 0, fields: [{ id: 'x', type: 'u8' }] }],
+    });
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes('tagOffset'))).toBe(true);
+  });
+});
