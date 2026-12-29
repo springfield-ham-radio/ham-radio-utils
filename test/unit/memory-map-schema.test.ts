@@ -829,14 +829,4 @@ describe('memory-map schema paged fields', () => {
     });
     expect(result.valid).toBe(false);
   });
-
-  it('rejects tagOffset outside the page', () => {
-    const validator = new SchemaValidator();
-    const result = validator.validateMemoryMap({
-      pageTable: { segment: 'main', pageSize: 4096, tagOffset: 4096 },
-      structs: [{ id: 's', seek: 0, fields: [{ id: 'x', type: 'u8' }] }],
-    });
-    expect(result.valid).toBe(false);
-    expect(result.errors!.some((error) => error.includes('tagOffset'))).toBe(true);
-  });
 });

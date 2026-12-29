@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { RadioMemoryConfig, RadioMemoryMap } from '@springfield/ham-radio-api';
-import {
-  buildPagedLogicalImage,
-  decodeMemoryMap,
-  encodeMemoryMap,
-  structInstanceAddress,
-} from '../../src/memory/memory-map-codec.js';
+import { type RadioMemoryConfig, type RadioMemoryMap, RadioToneType } from '@springfield/ham-radio-api';
+import { decodeMemoryMap, encodeMemoryMap, structInstanceAddress } from '../../src/memory/memory-map-codec.js';
 import { bindingsToChannels } from '../../src/memory/memory-map-channels.js';
 import { MemoryMapRadioCodec } from '../../src/memory/memory-map-radio-codec.js';
 
@@ -94,11 +89,23 @@ function writeLbcdMhz(body: Uint8Array, recordOffset: number, fieldOffset: numbe
   }
 }
 
+function writeName(body: Uint8Array, recordOffset: number, name: string): void {
+  for (const [index, char] of [...name].entries()) {
+    body[recordOffset + index] = char.codePointAt(0) ?? 0xff;
+  }
+}
+
+function writeTone(body: Uint8Array, recordOffset: number, fieldOffset: number, lo: number, hi: number): void {
+  body[recordOffset + fieldOffset] = lo;
+  body[recordOffset + fieldOffset + 1] = hi;
+}
+
 describe('paged memory maps', () => {
   const map = dm32ChannelMap();
+  const struct = map.structs[0];
+  const recordInPage = (index: number): number => structInstanceAddress(struct, index) % PAGE_SIZE;
 
-  it('places grouped channels across the 84/85 page boundary', () => {
-    const struct = map.structs[0];
+  it('places records across the 84/85 page boundary', () => {
     expect(structInstanceAddress(struct, 0)).toBe(0x12010);
     expect(structInstanceAddress(struct, 83)).toBe(0x12fa0);
     expect(structInstanceAddress(struct, 84)).toBe(0x13000);
@@ -106,107 +113,118 @@ describe('paged memory maps', () => {
     expect(structInstanceAddress(struct, 3999)).toBe(0x410f0);
   });
 
-  it('decodes shuffled pages and bcd tones', () => {
+  it('decodes shuffled pages with count, gaps, leftovers and all-0xFF names', () => {
     const image = packedDm32Image();
     const page12 = new Uint8Array(PAGE_SIZE).fill(0xff);
-    page12[0] = 0x05;
-    page12[1] = 0x00;
-    const rec0 = 0x10;
-    for (const [index, char] of [...'CH-1'].entries()) {
-      page12[rec0 + index] = char.codePointAt(0) ?? 0xff;
-    }
-    writeLbcdMhz(page12, rec0, 0x10, 146.52);
-    writeLbcdMhz(page12, rec0, 0x14, 146.52);
-    page12[rec0 + 0x21] = 0x00;
-    page12[rec0 + 0x22] = 0x10;
-    page12[rec0 + 0x23] = 0x23;
-    page12[rec0 + 0x24] = 0x80;
+    const page13 = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page12[0] = 86;
+    page12[1] = 0;
 
-    placePage(image, 5, 0x12, page12);
-    placePage(image, 2, 0x13);
+    writeName(page12, recordInPage(0), 'ALPHA 1');
+    writeLbcdMhz(page12, recordInPage(0), 0x10, 146.52);
+    writeLbcdMhz(page12, recordInPage(0), 0x14, 146.52);
+    writeTone(page12, recordInPage(0), 0x21, 0x00, 0x10);
+    writeTone(page12, recordInPage(0), 0x23, 0x54, 0xc7);
+    writeLbcdMhz(page12, recordInPage(1), 0x10, 446.0);
+    page12[recordInPage(1) + 0x13] = 0x00;
+    writeLbcdMhz(page12, recordInPage(83), 0x10, 145.5);
+    writeLbcdMhz(page13, recordInPage(84), 0x10, 433.5);
+    writeLbcdMhz(page13, recordInPage(86), 0x10, 439.0);
 
-    const settings = decodeMemoryMap(map, image, dm32MemoryConfig);
-    const row = (settings.channels as Record<string, unknown>[])[0];
-    expect(row.name).toBe('CH-1');
-    expect(row.rxFreq).toBe(146_520_000);
-    expect(row.rxTone).toEqual({ mode: 'ctcss', value: 1000 });
-    expect(row.txTone).toEqual({ mode: 'dcs', code: 23, polarity: 'N' });
-  });
-
-  it('honors countFrom, gap emptyWhen bytes, and all-0xFF names', () => {
-    const image = packedDm32Image();
-    const page12 = new Uint8Array(PAGE_SIZE).fill(0xff);
-    page12[0] = 0x02;
-    page12[1] = 0x00;
-    writeLbcdMhz(page12, 0x10, 0x10, 146.52);
-    const rec1 = 0x10 + 48;
-    writeLbcdMhz(page12, rec1, 0x10, 446.0);
-    page12[rec1 + 0x13] = 0x00;
-    placePage(image, 0, 0x12, page12);
-    placePage(image, 1, 0x13);
+    placePage(image, 150, 0x12, page12);
+    placePage(image, 7, 0x13, page13);
+    placePage(image, 3, 0x00, new Uint8Array(PAGE_SIZE));
+    placePage(image, 4, 0x00, new Uint8Array(PAGE_SIZE));
 
     const channels = bindingsToChannels(map, decodeMemoryMap(map, image, dm32MemoryConfig));
-    expect(channels).toHaveLength(1);
-    expect(channels[0].channelNumber).toBe(0);
-    expect(channels[0].radioChannel.name).toBe('');
+    expect(channels.map((channel) => channel.channelNumber)).toEqual([0, 83, 84]);
+
+    const first = channels[0].radioChannel;
+    expect(typeof first !== 'string' && first.name).toBe('ALPHA 1');
+    expect(typeof first !== 'string' && first.receiveTone).toEqual({ tone: 1000, type: RadioToneType.CTCSS });
+    expect(typeof first !== 'string' && first.transmitTone).toEqual({ tone: 754, type: RadioToneType.DCS, polarity: 'R' });
+    expect(typeof channels[1].radioChannel !== 'string' && channels[1].radioChannel.name).toBe('');
   });
 
-  it('rejects duplicate used page tags and invalid tagOffset', () => {
+  it.each([
+    [[0xff, 0xff], { mode: 'none' }],
+    [[0x00, 0x00], { mode: 'none' }],
+    [[0x85, 0x08], { mode: 'ctcss', value: 885 }],
+    [[0x0a, 0x10], { mode: 'none' }],
+    [[0x23, 0x80], { mode: 'dcs', code: 23, polarity: 'N' }],
+    [[0x23, 0xb0], { mode: 'dcs', code: 23, polarity: 'N' }],
+    [[0x54, 0xc7], { mode: 'dcs', code: 754, polarity: 'R' }],
+    [[0x23, 0xff], { mode: 'none' }],
+  ])('decodes bcd-tone bytes %j low byte first', (bytes, expected) => {
+    const toneMap: RadioMemoryMap = {
+      pageTable: { segment: 'mainConfig', pageSize: PAGE_SIZE, tagOffset: PAGE_SIZE - 1 },
+      structs: [{ id: 'tone', seek: '0x12000', fields: [{ id: 'tone', type: 'u16', value: { kind: 'bcd-tone' } }] }],
+    };
+    const page = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page.set(bytes, 0);
+    const image = packedDm32Image();
+    placePage(image, 0, 0x12, page);
+
+    expect(decodeMemoryMap(toneMap, image, dm32MemoryConfig).tone).toEqual({ tone: expected });
+  });
+
+  it('rejects duplicate used tags, including pages reached by a multi-byte bit group', () => {
     const image = packedDm32Image();
     placePage(image, 0, 0x12);
     placePage(image, 1, 0x12);
-    expect(() => decodeMemoryMap(map, image, dm32MemoryConfig)).toThrow(/duplicate page tag/);
+    expect(() => decodeMemoryMap(map, image, dm32MemoryConfig)).toThrow(/0x12 appears on more than one page/);
 
-    expect(() =>
-      buildPagedLogicalImage(
-        { ...map, pageTable: { segment: 'mainConfig', pageSize: PAGE_SIZE, tagOffset: PAGE_SIZE } },
-        image,
-        dm32MemoryConfig,
-      ),
-    ).toThrow(/tagOffset/);
-  });
-
-  it('returns the raw image unchanged from encode and swallows duplicate-tag decode in the codec class', () => {
-    const image = packedDm32Image();
-    placePage(image, 0, 0x12);
-    placePage(image, 1, 0x12);
-    const copy = new Uint8Array(image);
-    encodeMemoryMap(map, {}, copy, dm32MemoryConfig);
-    expect(copy).toEqual(image);
-
-    const codec = new MemoryMapRadioCodec({
-      radioModel: 'baofeng-dm32uv' as never,
-      memoryMap: map,
-      memoryConfig: dm32MemoryConfig,
-    });
-    expect(codec.decode({ contents: image, radioModel: 'baofeng-dm32uv' as never }).channels).toEqual([]);
-  });
-
-  it('throws when paged-only fields appear without pageTable', () => {
-    const bad = { ...map, pageTable: undefined };
-    expect(() => decodeMemoryMap(bad, packedDm32Image(), dm32MemoryConfig)).toThrow(/without pageTable/);
-  });
-
-  it('keeps groupSize without groupPad for ordinary grouped structs', () => {
-    const plain: RadioMemoryMap = {
+    const spanning: RadioMemoryMap = {
+      pageTable: map.pageTable,
       structs: [
         {
-          id: 'channels',
-          seek: 0,
-          count: 4,
-          stride: 4,
-          groupSize: 2,
-          fields: [{ id: 'v', type: 'u32', value: { kind: 'integer' } }],
+          id: 'flags',
+          seek: PAGE_SIZE * 0x20 - 1,
+          fields: [
+            { id: 'flags', type: 'bits', width: 8 },
+            { id: 'more', type: 'bits', width: 8 },
+          ],
         },
       ],
     };
-    const contents = new Uint8Array(64);
-    encodeMemoryMap(plain, { channels: [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }] }, contents, {
-      chunkSize: 16,
-      addressSize: 2,
-      addressEndianness: 'little',
-      segments: { image: { startAddress: 0, endAddress: 63 } },
-    });
-    expect(contents[8]).toBe(3);
+    const twoPages = packedDm32Image();
+    placePage(twoPages, 0, 0x20);
+    placePage(twoPages, 1, 0x20);
+    expect(() => decodeMemoryMap(spanning, twoPages, dm32MemoryConfig)).toThrow(/0x20/);
+  });
+
+  it('rejects a tagOffset outside the page', () => {
+    const badMap = { ...map, pageTable: { segment: 'mainConfig', pageSize: PAGE_SIZE, tagOffset: PAGE_SIZE } };
+    expect(() => decodeMemoryMap(badMap, packedDm32Image(), dm32MemoryConfig)).toThrow(/tagOffset/);
+  });
+
+  it('leaves the image untouched on encode and keeps codec catch-and-warn on decode errors', () => {
+    const image = packedDm32Image();
+    placePage(image, 0, 0x12);
+    placePage(image, 1, 0x12);
+    const before = new Uint8Array(image);
+    const program = { channels: [], settings: { channels: [{ name: 'X', rxFreq: 146_520_000 }] } };
+
+    expect(encodeMemoryMap(map, program.settings, image, dm32MemoryConfig)).toBe(image);
+    expect(image).toEqual(before);
+
+    const codec = new MemoryMapRadioCodec({ radioModel: 'baofeng-dm32uv' as never, memoryMap: map, memoryConfig: dm32MemoryConfig });
+    expect(codec.encode(program, { contents: image, radioModel: 'baofeng-dm32uv' as never }).contents).toEqual(before);
+    expect(codec.decode({ contents: image, radioModel: 'baofeng-dm32uv' as never }).channels).toEqual([]);
+  });
+
+  it('throws for paged-only fields without pageTable and firstGroup without groupSize', () => {
+    const unpaged = { ...map, pageTable: undefined };
+    expect(() => decodeMemoryMap(unpaged, packedDm32Image(), dm32MemoryConfig)).toThrow(/without pageTable/);
+    expect(() => encodeMemoryMap(unpaged, {}, packedDm32Image(), dm32MemoryConfig)).toThrow(/without pageTable/);
+
+    const noGroupSize = { ...map, structs: [{ ...struct, groupSize: undefined }] };
+    expect(() => decodeMemoryMap(noGroupSize, packedDm32Image(), dm32MemoryConfig)).toThrow(/requires groupSize/);
+  });
+
+  it('treats a missing groupPad as 0 with or without firstGroup', () => {
+    const grouped = { id: 'g', seek: 0, count: 6, stride: 4, groupSize: 2, fields: [] };
+    expect(structInstanceAddress(grouped, 2)).toBe(8);
+    expect(structInstanceAddress({ ...grouped, firstGroup: { size: 1, pad: 4 } }, 3)).toBe(16);
   });
 });

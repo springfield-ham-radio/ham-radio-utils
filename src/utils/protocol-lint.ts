@@ -818,6 +818,7 @@ function usesAdr0014Features(config: JsonRecord): boolean {
   return false;
 }
 
+/** Matches ham-radio-driver `replyLengthHeaderSize()`: one or more literals, untyped `$length`, `$data`. */
 function isVariableLengthUnframedExchange(expect: unknown, framed: unknown, hasConfigFraming: boolean): boolean {
   if (runsFramed(hasConfigFraming, framed)) {
     return false;
@@ -831,48 +832,16 @@ function isVariableLengthUnframedExchange(expect: unknown, framed: unknown, hasC
     return false;
   }
 
-  const literals = expect.slice(0, -2);
-
-  if (literals.length === 0) {
-    return false;
-  }
-
-  if (!literals.every(isLiteralByteToken)) {
-    return false;
-  }
-
-  for (const token of literals) {
-    if (hasTypedLengthToken(token)) {
-      return false;
-    }
-  }
-
-  return true;
+  return expect.slice(0, -2).every(isLiteralByteToken);
 }
 
-function visitTopLevelExchangeSteps(config: JsonRecord, visitor: (step: JsonRecord, path: string) => void): void {
-  for (const phase of ['readMemory', 'writeMemory'] as const) {
-    const steps = Array.isArray(config[phase]) ? config[phase] : [];
-
-    for (const [stepIndex, step] of steps.entries()) {
-      if (isRecord(step) && isExchangeStep(step)) {
-        visitor(step, `/${phase}/${stepIndex}`);
-      }
-    }
-  }
-}
-
+/** Top-level `readMemory` / `writeMemory` exchanges only; the driver skips `ack` and `onError`. */
 function configUsesVariableLengthExchange(config: JsonRecord): boolean {
   const hasConfigFraming = isRecord(config.framing);
-  let found = false;
 
-  visitTopLevelExchangeSteps(config, (step) => {
-    if (isVariableLengthUnframedExchange(step.expect, step.framed, hasConfigFraming)) {
-      found = true;
-    }
-  });
-
-  return found;
+  return (['readMemory', 'writeMemory'] as const).some((phase) =>
+    (Array.isArray(config[phase]) ? config[phase] : []).some((step) => isExchangeStep(step) && isVariableLengthUnframedExchange(step.expect, step.framed, hasConfigFraming)),
+  );
 }
 
 function checkMinApiVersionFloor(

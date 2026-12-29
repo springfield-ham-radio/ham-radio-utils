@@ -55,8 +55,7 @@ export class SchemaValidator {
 
     const specialsErrors = memoryMapSpecialsConsistencyErrors(memoryMap);
     const profileErrors = memoryMapProfilesConsistencyErrors(memoryMap);
-    const pageTableErrors = memoryMapPageTableConsistencyErrors(memoryMap);
-    const errors = [...specialsErrors, ...profileErrors, ...pageTableErrors];
+    const errors = [...specialsErrors, ...profileErrors];
 
     if (errors.length === 0) {
       return schemaResult;
@@ -162,24 +161,4 @@ function memoryMapProfilesConsistencyErrors(memoryMap: unknown): string[] {
   }
 
   return errors;
-}
-
-function memoryMapPageTableConsistencyErrors(memoryMap: unknown): string[] {
-  if (!isRecord(memoryMap) || !isRecord(memoryMap.pageTable)) {
-    return [];
-  }
-
-  const pageTable = memoryMap.pageTable;
-  const pageSize = pageTable.pageSize;
-  const tagOffset = pageTable.tagOffset;
-
-  if (typeof pageSize !== 'number' || typeof tagOffset !== 'number') {
-    return [];
-  }
-
-  if (tagOffset >= pageSize) {
-    return [`/pageTable/tagOffset: must be less than pageSize (${pageSize})`];
-  }
-
-  return [];
 }

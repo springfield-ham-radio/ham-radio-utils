@@ -38,28 +38,15 @@
       "$ref": "#/definitions/pageTable"
     }
   },
-  "allOf": [
-    {
-      "if": {
-        "required": ["pageTable"],
-        "properties": {
-          "pageTable": { "type": "object" }
-        }
-      },
-      "then": {},
-      "else": {
-        "properties": {
-          "structs": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "allOf": [{ "$ref": "#/definitions/struct" }, { "$ref": "#/definitions/structRequiresPageTable" }]
-            }
-          }
-        }
+  "if": { "required": ["pageTable"] },
+  "else": {
+    "properties": {
+      "structs": {
+        "type": "array",
+        "items": { "$ref": "#/definitions/unpagedStruct" }
       }
     }
-  ],
+  },
   "definitions": {
     "stringChoice": {
       "type": "object",
@@ -179,58 +166,34 @@
         "pad": { "type": "integer", "minimum": 0 }
       }
     },
-    "structRequiresPageTable": {
+    "unpagedStruct": {
+      "description": "Paged-only struct keys and kinds, rejected when the map has no pageTable",
       "type": "object",
       "properties": {
         "firstGroup": false,
-        "countFrom": false
-      },
-      "allOf": [
-        {
-          "not": {
-            "properties": {
-              "emptyWhen": {
-                "type": "object",
-                "required": ["offset"]
-              }
-            },
-            "required": ["emptyWhen"]
+        "countFrom": false,
+        "emptyWhen": {
+          "type": "object",
+          "properties": {
+            "offset": false,
+            "equals": { "type": "integer" }
           }
         },
-        {
-          "not": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
             "properties": {
-              "emptyWhen": {
+              "value": {
                 "type": "object",
                 "properties": {
-                  "equals": { "type": "array", "minItems": 1 }
-                },
-                "required": ["equals"]
-              }
-            },
-            "required": ["emptyWhen"]
-          }
-        },
-        {
-          "not": {
-            "properties": {
-              "fields": {
-                "contains": {
-                  "type": "object",
-                  "required": ["value"],
-                  "properties": {
-                    "value": {
-                      "type": "object",
-                      "required": ["kind"],
-                      "properties": { "kind": { "const": "bcd-tone" } }
-                    }
-                  }
+                  "kind": { "not": { "const": "bcd-tone" } }
                 }
               }
             }
           }
         }
-      ]
+      }
     },
     "group": {
       "type": "object",

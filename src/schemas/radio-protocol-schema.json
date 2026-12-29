@@ -302,15 +302,7 @@
         },
         {
           "type": "string",
-          "const": "$length"
-        },
-        {
-          "type": "string",
-          "pattern": "^\\$(address|block|chunkSize)(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?([+-][0-9]+)?$"
-        },
-        {
-          "type": "string",
-          "pattern": "^\\$length:(u8|u16le|u16be|u24le|u24be|u32le|u32be)([+-][0-9]+)?$"
+          "pattern": "^\\$(address|block|chunkSize|length)(:(u8|u16le|u16be|u24le|u24be|u32le|u32be))?([+-][0-9]+)?$"
         },
         {
           "type": "string",
