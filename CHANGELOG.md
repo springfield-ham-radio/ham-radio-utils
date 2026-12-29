@@ -1,3 +1,9 @@
+## [4.30.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.29.0...v4.30.0) (2026-12-29)
+
+### Features
+
+* **memory:** decode paged memory maps and lint variable-length exchange replies ([#77](https://github.com/springfield-ham-radio/ham-radio-utils/issues/77)) ([e74e647](https://github.com/springfield-ham-radio/ham-radio-utils/commit/e74e647fb74d3643a85408f394f3b4f1fd97d1a4))
+
 ## [4.29.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.28.0...v4.29.0) (2026-12-26)
 
 ### Features
