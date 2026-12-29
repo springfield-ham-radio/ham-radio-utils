@@ -270,55 +270,29 @@ function writeU16Le(body: Uint8Array, offset: number, value: number): void {
   body[offset + 1] = (value >> 8) & 0xff;
 }
 
-function writeZoneRecord(
-  page: Uint8Array,
-  zoneStruct: RadioMemoryMap['structs'][number],
-  zoneIndex: number,
-  options: { name?: string; memberCount?: number; members?: number[] },
-): void {
-  const base = structInstanceAddress(zoneStruct, zoneIndex) % PAGE_SIZE;
-  const name = options.name ?? 'Zone A';
+// Page offsets from the spec layout: 0x5C010 + n × 145 on page 0x5C; zone 28 starts page 0x5D.
+const ZONE_OFFSET = { 0: 0x010, 1: 0x0a1, 2: 0x132, 27: 0xf5b, 28: 0x000 } as const;
 
-  for (const [index, char] of [...name].entries()) {
-    if (index >= 11) {
-      break;
-    }
+function writeZoneRecord(page: Uint8Array, offset: number, name: string, memberCount: number, members: number[]): void {
+  writeName(page, offset, name);
+  page[offset + 16] = memberCount;
 
-    page[base + index] = char.codePointAt(0) ?? 0x20;
-  }
-
-  if (options.memberCount !== undefined) {
-    page[base + 16] = options.memberCount;
-  }
-
-  const membersOffset = base + 17;
-
-  for (const [index, member] of (options.members ?? []).entries()) {
-    writeU16Le(page, membersOffset + index * 2, member);
+  for (const [index, member] of members.entries()) {
+    writeU16Le(page, offset + 17 + index * 2, member);
   }
 }
 
 describe('paged zones and scalar arrays', () => {
-  const zoneStruct = dm32ZonesStruct();
-
-  it('reads u8 countFrom without the next byte and still reads u16 countFrom', () => {
+  it('reads a u8 countFrom without the next byte; a bare countFrom stays u16', () => {
     const map = dm32ZoneMap();
     const image = packedDm32Image();
     const page5c = new Uint8Array(PAGE_SIZE).fill(0xff);
     page5c[0] = 2;
     page5c[1] = 0x7f;
-    writeZoneRecord(page5c, zoneStruct, 0, {
-      name: 'Alpha',
-      memberCount: 2,
-      members: [5, 2],
-    });
-    writeZoneRecord(page5c, zoneStruct, 1, { name: 'Beta', memberCount: 1, members: [10] });
-    writeZoneRecord(page5c, zoneStruct, 2, { name: 'Hidden', memberCount: 1, members: [3] });
+    writeZoneRecord(page5c, ZONE_OFFSET[0], 'Alpha', 2, [5, 2]);
+    writeZoneRecord(page5c, ZONE_OFFSET[1], 'Beta', 1, [10]);
+    writeZoneRecord(page5c, ZONE_OFFSET[2], 'Hidden', 1, [3]);
     placePage(image, 92, 0x5c, page5c);
-
-    const decoded = decodeMemoryMap(map, image, dm32MemoryConfig);
-    const zones = decoded.zones as unknown[];
-    expect(zones[2]).toBeNull();
 
     const program = decodeRadioProgram(map, image, dm32MemoryConfig);
     expect(program.zones).toEqual([
@@ -327,87 +301,69 @@ describe('paged zones and scalar arrays', () => {
     ]);
     expect(program.settings).not.toHaveProperty('zones');
 
-    page5c[0] = 0;
-    page5c[1] = 1;
-    placePage(image, 92, 0x5c, page5c);
-    const u16CountMap: RadioMemoryMap = {
-      pageTable: map.pageTable,
-      structs: [{ ...zoneStruct, countFrom: '0x5C000' }],
-    };
-    expect((decodeMemoryMap({ ...map, structs: [zoneStruct] }, image, dm32MemoryConfig).zones as unknown[])[0]).toBeNull();
-    expect((decodeMemoryMap(u16CountMap, image, dm32MemoryConfig).zones as Record<string, unknown>[])[0]).not.toBeNull();
+    const codec = new MemoryMapRadioCodec({ radioModel: 'baofeng-dm32uv' as never, memoryMap: map, memoryConfig: dm32MemoryConfig });
+    expect(codec.decode({ contents: image, radioModel: 'baofeng-dm32uv' as never }).zones).toEqual(program.zones);
+
+    const u16Map: RadioMemoryMap = { pageTable: map.pageTable, structs: [{ ...dm32ZonesStruct(), countFrom: '0x5C000' }] };
+    expect((decodeMemoryMap(u16Map, image, dm32MemoryConfig).zones as unknown[])[2]).not.toBeNull();
   });
 
-  it('decodes u16 and u8 field.count arrays across a page boundary', () => {
-    const map = dm32ZoneMap();
+  it('decodes u16 arrays across the first-group page boundary and u8 arrays', () => {
     const image = packedDm32Image();
     const page5c = new Uint8Array(PAGE_SIZE).fill(0xff);
     const page5d = new Uint8Array(PAGE_SIZE).fill(0xff);
     page5c[0] = 30;
-    writeZoneRecord(page5c, zoneStruct, 27, {
-      memberCount: 3,
-      members: [1, 2, 3],
-    });
-    writeZoneRecord(page5d, zoneStruct, 28, {
-      memberCount: 2,
-      members: [40, 41],
-    });
+    writeZoneRecord(page5c, ZONE_OFFSET[27], 'Last', 3, [1, 2, 0x0fa0]);
+    writeZoneRecord(page5d, ZONE_OFFSET[28], 'Next', 2, [40, 41]);
     placePage(image, 40, 0x5c, page5c);
     placePage(image, 11, 0x5d, page5d);
 
-    const settings = decodeMemoryMap(map, image, dm32MemoryConfig);
-    const row27 = (settings.zones as Record<string, unknown>[])[27] as { members: number[] };
-    const row28 = (settings.zones as Record<string, unknown>[])[28] as { members: number[] };
-    expect(row27.members.slice(0, 3)).toEqual([1, 2, 3]);
-    expect(row28.members.slice(0, 2)).toEqual([40, 41]);
+    const zones = decodeRadioProgram(dm32ZoneMap(), image, dm32MemoryConfig).zones!;
+    expect(zones.find((zone) => zone.zoneNumber === 27)).toEqual({ zoneNumber: 27, name: 'Last', channels: [0, 1, 3999] });
+    expect(zones.find((zone) => zone.zoneNumber === 28)).toEqual({ zoneNumber: 28, name: 'Next', channels: [39, 40] });
 
-    const u8ArrayMap: RadioMemoryMap = {
-      pageTable: map.pageTable,
+    const u8Map: RadioMemoryMap = {
+      pageTable: dm32ChannelMap().pageTable,
       structs: [{ id: 'row', seek: '0x7000', fields: [{ id: 'vals', type: 'u8', count: 4, value: { kind: 'integer' } }] }],
     };
-    const page7 = new Uint8Array(PAGE_SIZE).fill(0xff);
-    page7.set([1, 2, 3, 4], 0);
-    placePage(image, 8, 0x07, page7);
-    expect(decodeMemoryMap(u8ArrayMap, image, dm32MemoryConfig).row).toEqual({ vals: [1, 2, 3, 4] });
+    const page70 = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page70.set([1, 2, 3, 4], 0);
+    placePage(image, 8, 0x07, page70);
+    expect(decodeMemoryMap(u8Map, image, dm32MemoryConfig).row).toEqual({ vals: [1, 2, 3, 4] });
   });
 
-  it('projects zones with defaults, duplicate and out-of-range handling', () => {
-    const map = dm32ZoneMap({
-      records: 'zones',
-      membersField: 'members',
-      memberCountField: 'memberCount',
-    });
+  it('converts 1-based members, drops fillers, out-of-range and repeats, and clamps the count', () => {
     const settings = {
       zones: [
-        {
-          name: '  ',
-          memberCount: 3,
-          members: [5, 2, 0, 0xffff, 4001, 2],
-        },
+        { name: 'A', memberCount: 7, members: [5, 2, 0, 0xffff, 4001, 2, 9, 11] },
         null,
-        {
-          name: 'Third',
-          memberCount: 1,
-          members: [4],
-        },
+        { name: 'B', memberCount: 200, members: [5] },
       ],
     };
 
-    expect(bindingsToZones(map, settings)).toEqual([
-      { zoneNumber: 0, name: 'Zone 1', channels: [5, 2, 0] },
-      { zoneNumber: 2, name: 'Third', channels: [4] },
+    expect(bindingsToZones(dm32ZoneMap(), settings)).toEqual([
+      { zoneNumber: 0, name: 'A', channels: [4, 1, 8] },
+      { zoneNumber: 2, name: 'B', channels: [4] },
     ]);
   });
 
-  it('omits zones on decode without zoneBindings and rejects paged-only keys without pageTable', () => {
-    const image = packedDm32Image();
-    const channelsOnly = dm32ChannelMap();
-    const program = decodeRadioProgram(channelsOnly, image, dm32MemoryConfig);
-    expect('zones' in program).toBe(false);
+  it('defaults nameField to "name" and memberIndexBase to 0, and names blank zones by number', () => {
+    const map = dm32ZoneMap({ records: 'zones', membersField: 'members', memberCountField: 'memberCount' });
+    const settings = { zones: [null, { name: '  ', memberCount: 2, members: [0, 3] }] };
 
-    const unpaged = dm32ZoneMap();
-    delete unpaged.pageTable;
+    expect(bindingsToZones(map, settings)).toEqual([{ zoneNumber: 1, name: 'Zone 2', channels: [0, 3] }]);
+  });
+
+  it('omits zones without zoneBindings and rejects paged-only keys without pageTable', () => {
+    const image = packedDm32Image();
+    expect('zones' in decodeRadioProgram(dm32ChannelMap(), image, dm32MemoryConfig)).toBe(false);
+
+    const { pageTable: _pageTable, ...unpaged } = dm32ZoneMap();
     expect(() => decodeMemoryMap(unpaged, image, dm32MemoryConfig)).toThrow(/without pageTable/);
     expect(() => encodeMemoryMap(unpaged, {}, image, dm32MemoryConfig)).toThrow(/zoneBindings without pageTable/);
+
+    const countOnly = { structs: [{ id: 'row', seek: 0, fields: [{ id: 'vals', type: 'u8' as const, count: 2, value: { kind: 'integer' as const } }] }] };
+    expect(() => decodeMemoryMap(countOnly, image, dm32MemoryConfig)).toThrow(/field count without pageTable/);
+    expect(() => encodeMemoryMap(countOnly, {}, image, dm32MemoryConfig)).toThrow(/field count without pageTable/);
   });
 });

@@ -793,16 +793,13 @@ function decodeStruct(
     }
 
     if (!field.reserved) {
-      if ((field.type === 'u16' || field.type === 'u32' || field.type === 'u8') && field.count !== undefined) {
-        const elementWidth = fieldElementByteLength(field);
-        const kind = field.value ?? { kind: 'integer' };
-        const items: number[] = [];
+      if (field.count !== undefined) {
+        const width = fieldElementByteLength(field);
+        const kind = field.type === 'u8' ? field.value : (field.value ?? { kind: 'integer' });
+        const items: RadioSettingValue[] = [];
 
-        for (let element = 0; element < field.count; element += 1) {
-          const offset = element * elementWidth;
-          const slice =
-            elementWidth === 1 ? bytes[offset] : bytes.slice(offset, offset + elementWidth);
-          items.push(decodeRawValue(kind, slice) as number);
+        for (let offset = 0; offset < length; offset += width) {
+          items.push(decodeRawValue(kind, width === 1 ? bytes[offset] : bytes.slice(offset, offset + width)));
         }
 
         result[field.id] = items;
@@ -908,7 +905,7 @@ function emptyWhenMatches(byte: number, equals: number | number[]): boolean {
 }
 
 function countFromSpec(countFrom: RadioMemoryMapCountFrom): { address: number; byteLength: number } {
-  if (typeof countFrom === 'object' && countFrom !== null && 'seek' in countFrom) {
+  if (typeof countFrom === 'object') {
     return {
       address: parseSeekAddress(countFrom.seek),
       byteLength: countFrom.type === 'u8' ? 1 : 2,
@@ -990,7 +987,7 @@ function channelBoundStructIds(memoryMap: RadioMemoryMap): Set<string> {
 }
 
 /**
- * Repeated and channel-bound structs decode/encode as arrays; radio-wide
+ * Repeated, channel-bound and zone-bound structs decode/encode as arrays; radio-wide
  * singleton structs stay a plain object so settings bags stay unchanged.
  */
 function structUsesArrayShape(memoryMap: RadioMemoryMap, struct: RadioMemoryMapStruct): boolean {

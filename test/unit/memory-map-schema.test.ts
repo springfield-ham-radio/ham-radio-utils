@@ -817,19 +817,9 @@ describe('memory-map schema paged fields', () => {
     ['bcd-tone', { fields: [{ id: 'rxTone', type: 'u16', value: { kind: 'bcd-tone' } }] }],
     ['typed countFrom', { countFrom: { seek: '0x12000', type: 'u8' } }],
     ['field count', { fields: [{ id: 'm', type: 'u16', count: 4, value: { kind: 'integer' } }] }],
-    ['zoneBindings', {}],
   ])('rejects %s without pageTable', (_label, extra) => {
     const validator = new SchemaValidator();
     const result = validator.validateMemoryMap({
-      ...( _label === 'zoneBindings'
-        ? {
-            zoneBindings: {
-              records: 'channels',
-              membersField: 'members',
-              memberCountField: 'memberCount',
-            },
-          }
-        : {}),
       structs: [
         {
           id: 'channels',
@@ -838,6 +828,29 @@ describe('memory-map schema paged fields', () => {
           ...extra,
         },
       ],
+    });
+    expect(result.valid).toBe(false);
+  });
+
+  it('rejects zoneBindings without pageTable', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap({
+      structs: [{ id: 'zones', seek: 0, fields: [{ id: 'name', type: 'u8', value: { kind: 'ascii', length: 8 } }] }],
+      zoneBindings: { records: 'zones', membersField: 'members', memberCountField: 'memberCount' },
+    });
+    expect(result.valid).toBe(false);
+  });
+
+  it.each([
+    ['count on bits', { fields: [{ id: 'm', type: 'bits', width: 1, count: 2, value: { kind: 'integer' } }] }],
+    ['count on enum', { fields: [{ id: 'm', type: 'u8', count: 2, value: { kind: 'enum', values: ['A'] } }] }],
+    ['count without value', { fields: [{ id: 'm', type: 'u16', count: 2 }] }],
+    ['countFrom type u32', { countFrom: { seek: 0, type: 'u32' } }],
+  ])('rejects %s with pageTable', (_label, extra) => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap({
+      ...pagedMap,
+      structs: [{ id: 'row', seek: 0, fields: [{ id: 'n', type: 'u8' }], ...extra }],
     });
     expect(result.valid).toBe(false);
   });
