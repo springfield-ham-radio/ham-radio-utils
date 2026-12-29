@@ -4,7 +4,7 @@ Shared utilities for HamBench: memory-map codec, band plan, Callook license-clas
 
 ## Memory maps
 
-Maps may declare `pageTable` to decode paged flash into a temporary logical buffer (decode only; encode leaves the raw image unchanged). `firstGroup`, `countFrom`, list `emptyWhen.equals`, `emptyWhen.offset`, and `bcd-tone` are allowed only with `pageTable`. See [memory-map.md](https://springfield-ham-radio.github.io/ham-radio-docs/developer/protocols/memory-map.html#paged-flash) in ham-radio-docs.
+Maps may declare `pageTable` to decode paged flash into a temporary logical buffer (decode only; encode leaves the raw image unchanged). `firstGroup`, typed `countFrom`, field `count`, `zoneBindings`, list `emptyWhen.equals`, `emptyWhen.offset`, and `bcd-tone` are allowed only with `pageTable`. `decodeRadioProgram()` fills `RadioProgram.zones` via `bindingsToZones()` when `zoneBindings` is set. `channelBindings.displayNumberOffset` shifts user-visible slot numbers through `memoryMapChannelDisplayLabel()` on any map. A config whose memory map uses the 18.15.0 additions should set `minApiVersion` to **18.15.0** (policy only; no new lint). See [memory-map.md](https://springfield-ham-radio.github.io/ham-radio-docs/developer/protocols/memory-map.html#paged-flash) and [ADR 0003](https://springfield-ham-radio.github.io/ham-radio-docs/developer/adr/0003-memory-map-dsl.html#amendment-zones-scalar-arrays-and-display-numbering-2026-12-29) in ham-radio-docs.
 
 Protocol configs that use a top-level unframed exchange shaped `[literals, "$length", "$data"]` must set `minApiVersion` to **18.14.0**; `protocolLintErrors()` enforces it.
 

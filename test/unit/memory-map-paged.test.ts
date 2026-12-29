@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type RadioMemoryConfig, type RadioMemoryMap, RadioToneType } from '@springfield/ham-radio-api';
 import { decodeMemoryMap, encodeMemoryMap, structInstanceAddress } from '../../src/memory/memory-map-codec.js';
-import { bindingsToChannels } from '../../src/memory/memory-map-channels.js';
+import { bindingsToChannels, bindingsToZones, decodeRadioProgram } from '../../src/memory/memory-map-channels.js';
 import { MemoryMapRadioCodec } from '../../src/memory/memory-map-radio-codec.js';
 
 const PAGE_SIZE = 4096;
@@ -226,5 +226,188 @@ describe('paged memory maps', () => {
     const grouped = { id: 'g', seek: 0, count: 6, stride: 4, groupSize: 2, fields: [] };
     expect(structInstanceAddress(grouped, 2)).toBe(8);
     expect(structInstanceAddress({ ...grouped, firstGroup: { size: 1, pad: 4 } }, 3)).toBe(16);
+  });
+});
+
+function dm32ZonesStruct(): RadioMemoryMap['structs'][number] {
+  return {
+    id: 'zones',
+    seek: '0x5C010',
+    count: 250,
+    stride: 145,
+    firstGroup: { size: 28, pad: 20 },
+    groupSize: 28,
+    groupPad: 36,
+    countFrom: { seek: '0x5C000', type: 'u8' },
+    emptyWhen: { offset: 0, equals: [0, 255] },
+    fields: [
+      { id: 'name', type: 'u8', value: { kind: 'ascii', length: 11 } },
+      { id: '_pad', type: 'u8', reserved: true, value: { kind: 'ascii', length: 5 } },
+      { id: 'memberCount', type: 'u8', value: { kind: 'integer' } },
+      { id: 'members', type: 'u16', count: 64, value: { kind: 'integer' } },
+    ],
+  };
+}
+
+function dm32ZoneMap(zoneBindings?: RadioMemoryMap['zoneBindings']): RadioMemoryMap {
+  const base = dm32ChannelMap();
+
+  return {
+    ...base,
+    zoneBindings: zoneBindings ?? {
+      records: 'zones',
+      nameField: 'name',
+      membersField: 'members',
+      memberCountField: 'memberCount',
+      memberIndexBase: 1,
+    },
+    structs: [...base.structs, dm32ZonesStruct()],
+  };
+}
+
+function writeU16Le(body: Uint8Array, offset: number, value: number): void {
+  body[offset] = value & 0xff;
+  body[offset + 1] = (value >> 8) & 0xff;
+}
+
+function writeZoneRecord(
+  page: Uint8Array,
+  zoneStruct: RadioMemoryMap['structs'][number],
+  zoneIndex: number,
+  options: { name?: string; memberCount?: number; members?: number[] },
+): void {
+  const base = structInstanceAddress(zoneStruct, zoneIndex) % PAGE_SIZE;
+  const name = options.name ?? 'Zone A';
+
+  for (const [index, char] of [...name].entries()) {
+    if (index >= 11) {
+      break;
+    }
+
+    page[base + index] = char.codePointAt(0) ?? 0x20;
+  }
+
+  if (options.memberCount !== undefined) {
+    page[base + 16] = options.memberCount;
+  }
+
+  const membersOffset = base + 17;
+
+  for (const [index, member] of (options.members ?? []).entries()) {
+    writeU16Le(page, membersOffset + index * 2, member);
+  }
+}
+
+describe('paged zones and scalar arrays', () => {
+  const zoneStruct = dm32ZonesStruct();
+
+  it('reads u8 countFrom without the next byte and still reads u16 countFrom', () => {
+    const map = dm32ZoneMap();
+    const image = packedDm32Image();
+    const page5c = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page5c[0] = 2;
+    page5c[1] = 0x7f;
+    writeZoneRecord(page5c, zoneStruct, 0, {
+      name: 'Alpha',
+      memberCount: 2,
+      members: [5, 2],
+    });
+    writeZoneRecord(page5c, zoneStruct, 1, { name: 'Beta', memberCount: 1, members: [10] });
+    writeZoneRecord(page5c, zoneStruct, 2, { name: 'Hidden', memberCount: 1, members: [3] });
+    placePage(image, 92, 0x5c, page5c);
+
+    const decoded = decodeMemoryMap(map, image, dm32MemoryConfig);
+    const zones = decoded.zones as unknown[];
+    expect(zones[2]).toBeNull();
+
+    const program = decodeRadioProgram(map, image, dm32MemoryConfig);
+    expect(program.zones).toEqual([
+      { zoneNumber: 0, name: 'Alpha', channels: [4, 1] },
+      { zoneNumber: 1, name: 'Beta', channels: [9] },
+    ]);
+    expect(program.settings).not.toHaveProperty('zones');
+
+    page5c[0] = 0;
+    page5c[1] = 1;
+    placePage(image, 92, 0x5c, page5c);
+    const u16CountMap: RadioMemoryMap = {
+      pageTable: map.pageTable,
+      structs: [{ ...zoneStruct, countFrom: '0x5C000' }],
+    };
+    expect((decodeMemoryMap({ ...map, structs: [zoneStruct] }, image, dm32MemoryConfig).zones as unknown[])[0]).toBeNull();
+    expect((decodeMemoryMap(u16CountMap, image, dm32MemoryConfig).zones as Record<string, unknown>[])[0]).not.toBeNull();
+  });
+
+  it('decodes u16 and u8 field.count arrays across a page boundary', () => {
+    const map = dm32ZoneMap();
+    const image = packedDm32Image();
+    const page5c = new Uint8Array(PAGE_SIZE).fill(0xff);
+    const page5d = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page5c[0] = 30;
+    writeZoneRecord(page5c, zoneStruct, 27, {
+      memberCount: 3,
+      members: [1, 2, 3],
+    });
+    writeZoneRecord(page5d, zoneStruct, 28, {
+      memberCount: 2,
+      members: [40, 41],
+    });
+    placePage(image, 40, 0x5c, page5c);
+    placePage(image, 11, 0x5d, page5d);
+
+    const settings = decodeMemoryMap(map, image, dm32MemoryConfig);
+    const row27 = (settings.zones as Record<string, unknown>[])[27] as { members: number[] };
+    const row28 = (settings.zones as Record<string, unknown>[])[28] as { members: number[] };
+    expect(row27.members.slice(0, 3)).toEqual([1, 2, 3]);
+    expect(row28.members.slice(0, 2)).toEqual([40, 41]);
+
+    const u8ArrayMap: RadioMemoryMap = {
+      pageTable: map.pageTable,
+      structs: [{ id: 'row', seek: '0x7000', fields: [{ id: 'vals', type: 'u8', count: 4, value: { kind: 'integer' } }] }],
+    };
+    const page7 = new Uint8Array(PAGE_SIZE).fill(0xff);
+    page7.set([1, 2, 3, 4], 0);
+    placePage(image, 8, 0x07, page7);
+    expect(decodeMemoryMap(u8ArrayMap, image, dm32MemoryConfig).row).toEqual({ vals: [1, 2, 3, 4] });
+  });
+
+  it('projects zones with defaults, duplicate and out-of-range handling', () => {
+    const map = dm32ZoneMap({
+      records: 'zones',
+      membersField: 'members',
+      memberCountField: 'memberCount',
+    });
+    const settings = {
+      zones: [
+        {
+          name: '  ',
+          memberCount: 3,
+          members: [5, 2, 0, 0xffff, 4001, 2],
+        },
+        null,
+        {
+          name: 'Third',
+          memberCount: 1,
+          members: [4],
+        },
+      ],
+    };
+
+    expect(bindingsToZones(map, settings)).toEqual([
+      { zoneNumber: 0, name: 'Zone 1', channels: [5, 2, 0] },
+      { zoneNumber: 2, name: 'Third', channels: [4] },
+    ]);
+  });
+
+  it('omits zones on decode without zoneBindings and rejects paged-only keys without pageTable', () => {
+    const image = packedDm32Image();
+    const channelsOnly = dm32ChannelMap();
+    const program = decodeRadioProgram(channelsOnly, image, dm32MemoryConfig);
+    expect('zones' in program).toBe(false);
+
+    const unpaged = dm32ZoneMap();
+    delete unpaged.pageTable;
+    expect(() => decodeMemoryMap(unpaged, image, dm32MemoryConfig)).toThrow(/without pageTable/);
+    expect(() => encodeMemoryMap(unpaged, {}, image, dm32MemoryConfig)).toThrow(/zoneBindings without pageTable/);
   });
 });

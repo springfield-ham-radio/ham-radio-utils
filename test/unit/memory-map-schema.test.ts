@@ -815,9 +815,21 @@ describe('memory-map schema paged fields', () => {
     ['emptyWhen.offset', { emptyWhen: { offset: 0, equals: 255 } }],
     ['list emptyWhen.equals', { emptyWhen: { equals: [0, 255] } }],
     ['bcd-tone', { fields: [{ id: 'rxTone', type: 'u16', value: { kind: 'bcd-tone' } }] }],
+    ['typed countFrom', { countFrom: { seek: '0x12000', type: 'u8' } }],
+    ['field count', { fields: [{ id: 'm', type: 'u16', count: 4, value: { kind: 'integer' } }] }],
+    ['zoneBindings', {}],
   ])('rejects %s without pageTable', (_label, extra) => {
     const validator = new SchemaValidator();
     const result = validator.validateMemoryMap({
+      ...( _label === 'zoneBindings'
+        ? {
+            zoneBindings: {
+              records: 'channels',
+              membersField: 'members',
+              memberCountField: 'memberCount',
+            },
+          }
+        : {}),
       structs: [
         {
           id: 'channels',
@@ -828,5 +840,92 @@ describe('memory-map schema paged fields', () => {
       ],
     });
     expect(result.valid).toBe(false);
+  });
+
+  const dm32ZonesStruct = {
+    id: 'zones',
+    seek: '0x5C010',
+    count: 250,
+    stride: 145,
+    firstGroup: { size: 28, pad: 20 },
+    groupSize: 28,
+    groupPad: 36,
+    countFrom: { seek: '0x5C000', type: 'u8' },
+    emptyWhen: { offset: 0, equals: [0, 255] },
+    fields: [
+      { id: 'name', type: 'u8', value: { kind: 'ascii', length: 11 } },
+      { id: '_pad', type: 'u8', reserved: true, value: { kind: 'ascii', length: 5 } },
+      { id: 'memberCount', type: 'u8', value: { kind: 'integer' } },
+      { id: 'members', type: 'u16', count: 64, value: { kind: 'integer' } },
+    ],
+  };
+
+  it('accepts DM-32UV zones struct, zoneBindings and displayNumberOffset', () => {
+    const validator = new SchemaValidator();
+    const map = {
+      pageTable: { segment: 'mainConfig', pageSize: 4096, tagOffset: 4095 },
+      channelBindings: {
+        records: 'channels',
+        receiveFrequency: 'rx',
+        transmitFrequency: 'tx',
+        receiveTone: 'rxt',
+        transmitTone: 'txt',
+        displayNumberOffset: 1,
+      },
+      structs: [dm32ZonesStruct, { id: 'channels', seek: 0, fields: [{ id: 'rx', type: 'u8' }] }],
+      zoneBindings: {
+        records: 'zones',
+        nameField: 'name',
+        membersField: 'members',
+        memberCountField: 'memberCount',
+        memberIndexBase: 1,
+      },
+    };
+    expect(validator.validateMemoryMap(map).valid).toBe(true);
+  });
+
+  it('accepts memory-map.md banks fragment', () => {
+    const validator = new SchemaValidator();
+    expect(
+      validator.validateMemoryMap({
+        pageTable: { segment: 'main', pageSize: 4096, tagOffset: 4095 },
+        structs: [
+          {
+            id: 'banks',
+            seek: '0x6000',
+            count: 12,
+            stride: 40,
+            fields: [
+              { id: 'name', type: 'u8', value: { kind: 'ascii', length: 7 } },
+              { id: 'memberCount', type: 'u8', value: { kind: 'integer' } },
+              { id: 'slots', type: 'u16', count: 16, value: { kind: 'integer' } },
+            ],
+          },
+        ],
+        zoneBindings: {
+          records: 'banks',
+          membersField: 'slots',
+          memberCountField: 'memberCount',
+          memberIndexBase: 1,
+        },
+      }).valid,
+    ).toBe(true);
+  });
+
+  it('accepts displayNumberOffset without pageTable', () => {
+    const validator = new SchemaValidator();
+    expect(
+      validator.validateMemoryMap({
+        structs: [{ id: 'channels', seek: 0, fields: [{ id: 'rx', type: 'u8' }] }],
+        channelBindings: {
+          records: 'channels',
+          receiveFrequency: 'rx',
+          transmitFrequency: 'tx',
+          receiveTone: 'rxt',
+          transmitTone: 'txt',
+          displayNumberOffset: 1,
+        },
+      }).valid,
+    ).toBe(true);
   });
 });

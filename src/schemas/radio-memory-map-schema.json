@@ -36,6 +36,9 @@
     },
     "pageTable": {
       "$ref": "#/definitions/pageTable"
+    },
+    "zoneBindings": {
+      "$ref": "#/definitions/zoneBindings"
     }
   },
   "if": { "required": ["pageTable"] },
@@ -44,7 +47,8 @@
       "structs": {
         "type": "array",
         "items": { "$ref": "#/definitions/unpagedStruct" }
-      }
+      },
+      "zoneBindings": false
     }
   },
   "definitions": {
@@ -81,7 +85,8 @@
         "transmitTone": { "type": "string", "minLength": 1 },
         "extras": { "type": "string", "minLength": 1 },
         "specials": { "$ref": "#/definitions/channelBindingsSpecials" },
-        "splitTones": { "$ref": "#/definitions/channelBindingsSplitTones" }
+        "splitTones": { "$ref": "#/definitions/channelBindingsSplitTones" },
+        "displayNumberOffset": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     },
@@ -166,6 +171,32 @@
         "pad": { "type": "integer", "minimum": 0 }
       }
     },
+    "countFrom": {
+      "oneOf": [
+        { "$ref": "#/definitions/seek" },
+        {
+          "type": "object",
+          "required": ["seek"],
+          "additionalProperties": false,
+          "properties": {
+            "seek": { "$ref": "#/definitions/seek" },
+            "type": { "type": "string", "enum": ["u8", "u16"] }
+          }
+        }
+      ]
+    },
+    "zoneBindings": {
+      "type": "object",
+      "required": ["records", "membersField", "memberCountField"],
+      "additionalProperties": false,
+      "properties": {
+        "records": { "type": "string", "minLength": 1 },
+        "nameField": { "type": "string", "minLength": 1 },
+        "membersField": { "type": "string", "minLength": 1 },
+        "memberCountField": { "type": "string", "minLength": 1 },
+        "memberIndexBase": { "type": "integer", "enum": [0, 1] }
+      }
+    },
     "unpagedStruct": {
       "description": "Paged-only struct keys and kinds, rejected when the map has no pageTable",
       "type": "object",
@@ -184,6 +215,7 @@
           "items": {
             "type": "object",
             "properties": {
+              "count": false,
               "value": {
                 "type": "object",
                 "properties": {
@@ -457,10 +489,27 @@
           "type": "string",
           "enum": ["u8", "u16", "u32", "bits", "char"]
         },
+        "count": { "type": "integer", "minimum": 1 },
         "width": { "type": "integer", "minimum": 1, "maximum": 8 },
         "reserved": { "type": "boolean" },
         "value": { "$ref": "#/definitions/value" },
         "ui": { "$ref": "#/definitions/ui" }
+      },
+      "if": {
+        "required": ["count"]
+      },
+      "then": {
+        "required": ["value"],
+        "properties": {
+          "type": { "enum": ["u8", "u16", "u32"] },
+          "value": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "const": "integer" }
+            }
+          }
+        }
       },
       "additionalProperties": false
     },
@@ -479,7 +528,7 @@
         "stride": { "type": "integer", "minimum": 1 },
         "groupSize": { "type": "integer", "minimum": 1 },
         "groupPad": { "type": "integer", "minimum": 0 },
-        "countFrom": { "$ref": "#/definitions/seek" },
+        "countFrom": { "$ref": "#/definitions/countFrom" },
         "firstGroup": { "$ref": "#/definitions/firstGroup" },
         "emptyWhen": { "$ref": "#/definitions/emptyWhen" },
         "clearEmpty": { "type": "boolean" },

@@ -39,6 +39,21 @@ export function memoryMapRegularChannelCapacity(memoryMap: RadioMemoryMap): numb
  * Human label for a special channel index, or undefined when the index is not special
  * or specials metadata is absent.
  */
+/**
+ * User-visible memory slot label: special-channel name when defined, else index plus displayNumberOffset.
+ */
+export function memoryMapChannelDisplayLabel(memoryMap: RadioMemoryMap | undefined, index: number): string {
+  const special = memoryMap ? memoryMapSpecialChannelLabel(memoryMap, index) : undefined;
+
+  if (special !== undefined) {
+    return special;
+  }
+
+  const offset = memoryMap?.channelBindings?.displayNumberOffset ?? 0;
+
+  return String(index + offset);
+}
+
 export function memoryMapSpecialChannelLabel(memoryMap: RadioMemoryMap, index: number): string | undefined {
   const specials = memoryMap.channelBindings?.specials;
   if (!specials || index < specials.start) {
