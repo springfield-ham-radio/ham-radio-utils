@@ -53,6 +53,21 @@ export function memoryMapSpecialChannelLabel(memoryMap: RadioMemoryMap, index: n
   return specials.labels[offset];
 }
 
+/**
+ * User-visible memory slot label: special-channel name when defined, else index plus displayNumberOffset.
+ */
+export function memoryMapChannelDisplayLabel(memoryMap: RadioMemoryMap | undefined, index: number): string {
+  const special = memoryMap ? memoryMapSpecialChannelLabel(memoryMap, index) : undefined;
+
+  if (special !== undefined) {
+    return special;
+  }
+
+  const offset = memoryMap?.channelBindings?.displayNumberOffset ?? 0;
+
+  return String(index + offset);
+}
+
 export function isSpecialChannelIndex(memoryMap: RadioMemoryMap, index: number): boolean {
   return memoryMapSpecialChannelLabel(memoryMap, index) !== undefined;
 }

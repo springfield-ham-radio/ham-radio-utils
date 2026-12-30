@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RadioMemoryMap } from '@springfield/ham-radio-api';
 import {
   isSpecialChannelIndex,
+  memoryMapChannelDisplayLabel,
   memoryMapChannelRecordCount,
   memoryMapRegularChannelCapacity,
   memoryMapSpecialChannelLabel,
@@ -71,6 +72,26 @@ describe('memory-map specials helpers', () => {
     expect(memoryMapSpecialChannelLabel(map, 1000)).toBe('L0');
     expect(memoryMapSpecialChannelLabel(map, 1006)).toBe('Pri');
     expect(memoryMapSpecialChannelLabel(map, 1007)).toBeUndefined();
+  });
+
+  it('formats display labels with optional offset and specials precedence', () => {
+    const map = baseMap({ channelBindings: { ...baseMap().channelBindings!, displayNumberOffset: 1 } });
+
+    expect(memoryMapChannelDisplayLabel(undefined, 5)).toBe('5');
+    expect(memoryMapChannelDisplayLabel(baseMap(), 0)).toBe('0');
+    expect(memoryMapChannelDisplayLabel(map, 0)).toBe('1');
+    expect(
+      memoryMapChannelDisplayLabel(
+        baseMap({
+          channelBindings: {
+            ...baseMap().channelBindings!,
+            displayNumberOffset: 1,
+            specials: { start: 2, labels: ['Call'] },
+          },
+        }),
+        2,
+      ),
+    ).toBe('Call');
   });
 });
 

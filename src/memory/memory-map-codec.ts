@@ -1,6 +1,7 @@
 import type {
   RadioMemoryConfig,
   RadioMemoryMap,
+  RadioMemoryMapCountFrom,
   RadioMemoryMapField,
   RadioMemoryMapStruct,
   RadioMemoryMapToneValue,
@@ -250,10 +251,18 @@ function pagedOnlyFeature(struct: RadioMemoryMapStruct): string | undefined {
     return 'bcd-tone';
   }
 
+  if (struct.fields.some((field) => field.count !== undefined)) {
+    return 'field count';
+  }
+
   return undefined;
 }
 
 function assertPagedFeaturesAllowed(memoryMap: RadioMemoryMap): void {
+  if (memoryMap.zoneBindings && !memoryMap.pageTable) {
+    throw new Error('zoneBindings without pageTable');
+  }
+
   for (const struct of memoryMap.structs) {
     if (struct.firstGroup && !struct.groupSize) {
       throw new Error(`struct "${struct.id}" firstGroup requires groupSize`);
@@ -303,8 +312,8 @@ function usedLogicalPages(memoryMap: RadioMemoryMap, pageSize: number): Set<numb
     addRange(structInstanceAddress(struct, 0), lastInstance + Math.max(1, structRecordByteLength(struct)));
 
     if (struct.countFrom !== undefined) {
-      const countFrom = parseSeekAddress(struct.countFrom);
-      addRange(countFrom, countFrom + 2);
+      const { address, byteLength } = countFromSpec(struct.countFrom);
+      addRange(address, address + byteLength);
     }
   }
 
@@ -626,7 +635,7 @@ function encodeRawValue(
   }
 }
 
-function fieldByteLength(field: RadioMemoryMapField): number {
+function fieldElementByteLength(field: RadioMemoryMapField): number {
   if (field.type === 'u32') {
     return 4;
   }
@@ -654,6 +663,10 @@ function fieldByteLength(field: RadioMemoryMapField): number {
   }
 
   return 1;
+}
+
+function fieldByteLength(field: RadioMemoryMapField): number {
+  return fieldElementByteLength(field) * (field.count ?? 1);
 }
 
 /**
@@ -779,12 +792,22 @@ function decodeStruct(
       bytes.push(readByte(contents, bufferOffsetFor(radioAddress + index, memoryConfig, contents)));
     }
 
-    if (field.type === 'u16' || field.type === 'u32') {
-      if (!field.reserved) {
+    if (!field.reserved) {
+      if (field.count !== undefined) {
+        const width = fieldElementByteLength(field);
+        const kind = field.type === 'u8' ? field.value : (field.value ?? { kind: 'integer' });
+        const items: RadioSettingValue[] = [];
+
+        for (let offset = 0; offset < length; offset += width) {
+          items.push(decodeRawValue(kind, width === 1 ? bytes[offset] : bytes.slice(offset, offset + width)));
+        }
+
+        result[field.id] = items;
+      } else if (field.type === 'u16' || field.type === 'u32') {
         result[field.id] = decodeRawValue(field.value ?? { kind: 'integer' }, bytes);
+      } else {
+        result[field.id] = decodeRawValue(field.value, length === 1 ? bytes[0] : bytes);
       }
-    } else if (!field.reserved) {
-      result[field.id] = decodeRawValue(field.value, length === 1 ? bytes[0] : bytes);
     }
 
     radioAddress += length;
@@ -881,7 +904,18 @@ function emptyWhenMatches(byte: number, equals: number | number[]): boolean {
   return byte === equals;
 }
 
-/** Slots in use: the little-endian u16 at `countFrom`, clamped to `count`. */
+function countFromSpec(countFrom: RadioMemoryMapCountFrom): { address: number; byteLength: number } {
+  if (typeof countFrom === 'object') {
+    return {
+      address: parseSeekAddress(countFrom.seek),
+      byteLength: countFrom.type === 'u8' ? 1 : 2,
+    };
+  }
+
+  return { address: parseSeekAddress(countFrom), byteLength: 2 };
+}
+
+/** Slots in use at `countFrom` (u8 or little-endian u16), clamped to `count`. */
 function usedSlotCount(struct: RadioMemoryMapStruct, contents: Uint8Array, memoryConfig: RadioMemoryConfig): number {
   const count = struct.count ?? 1;
 
@@ -889,8 +923,13 @@ function usedSlotCount(struct: RadioMemoryMapStruct, contents: Uint8Array, memor
     return count;
   }
 
-  const address = parseSeekAddress(struct.countFrom);
+  const { address, byteLength } = countFromSpec(struct.countFrom);
   const lo = readByte(contents, bufferOffsetFor(address, memoryConfig, contents));
+
+  if (byteLength === 1) {
+    return Math.min(count, lo);
+  }
+
   const hi = readByte(contents, bufferOffsetFor(address + 1, memoryConfig, contents));
 
   return Math.min(count, lo | (hi << 8));
@@ -948,13 +987,17 @@ function channelBoundStructIds(memoryMap: RadioMemoryMap): Set<string> {
 }
 
 /**
- * Repeated and channel-bound structs decode/encode as arrays; radio-wide
+ * Repeated, channel-bound and zone-bound structs decode/encode as arrays; radio-wide
  * singleton structs stay a plain object so settings bags stay unchanged.
  */
 function structUsesArrayShape(memoryMap: RadioMemoryMap, struct: RadioMemoryMapStruct): boolean {
   const count = struct.count ?? 1;
 
   if (count > 1) {
+    return true;
+  }
+
+  if (memoryMap.zoneBindings?.records === struct.id) {
     return true;
   }
 

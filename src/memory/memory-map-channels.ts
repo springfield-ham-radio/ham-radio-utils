@@ -11,9 +11,11 @@ import {
   type RadioSettings,
   type RadioSettingValue,
   type RadioTone,
+  type RadioZone,
   RadioToneType,
 } from '@springfield/ham-radio-api';
 import { decodeMemoryMap, encodeMemoryMap } from './memory-map-codec.js';
+import { memoryMapRegularChannelCapacity } from './memory-map-specials.js';
 
 function isToneValue(value: RadioSettingValue | undefined): value is RadioMemoryMapToneValue {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value) && 'mode' in value);
@@ -389,26 +391,111 @@ export function bindingsToChannels(
   return channels;
 }
 
+function zoneDisplayName(raw: RadioSettingValue | undefined, zoneNumber: number): string {
+  const name = typeof raw === 'string' ? raw : '';
+
+  if (name.trim().length === 0) {
+    return `Zone ${zoneNumber + 1}`;
+  }
+
+  return name;
+}
+
+/**
+ * Project decoded zone records into {@link RadioZone}[].
+ */
+export function bindingsToZones(memoryMap: RadioMemoryMap, settings: RadioSettings): RadioZone[] {
+  const bindings = memoryMap.zoneBindings;
+
+  if (!bindings) {
+    return [];
+  }
+
+  const recordItems = settings[bindings.records];
+  const items = Array.isArray(recordItems) ? recordItems : [];
+  const nameField = bindings.nameField ?? 'name';
+  const memberIndexBase = bindings.memberIndexBase ?? 0;
+  const regularCapacity = memoryMapRegularChannelCapacity(memoryMap);
+  const zones: RadioZone[] = [];
+
+  for (let index = 0; index < items.length; index += 1) {
+    const record = asRecord(items[index]);
+
+    if (!record) {
+      continue;
+    }
+
+    const membersRaw = record[bindings.membersField];
+    const members = Array.isArray(membersRaw) ? membersRaw : [];
+    const memberCountRaw = record[bindings.memberCountField];
+    const memberCount = typeof memberCountRaw === 'number' ? memberCountRaw : 0;
+    const take = Math.min(memberCount, members.length);
+    const channels: number[] = [];
+    const seen = new Set<number>();
+
+    for (let memberIndex = 0; memberIndex < take; memberIndex += 1) {
+      const stored = members[memberIndex];
+
+      if (typeof stored !== 'number') {
+        continue;
+      }
+
+      const channelNumber = stored - memberIndexBase;
+
+      if (channelNumber < 0) {
+        continue;
+      }
+
+      if (regularCapacity !== undefined && channelNumber >= regularCapacity) {
+        continue;
+      }
+
+      if (seen.has(channelNumber)) {
+        continue;
+      }
+
+      seen.add(channelNumber);
+      channels.push(channelNumber);
+    }
+
+    zones.push({
+      zoneNumber: index,
+      name: zoneDisplayName(record[nameField], index),
+      channels,
+    });
+  }
+
+  return zones;
+}
+
 /**
  * Strip channel-bound structs from decoded settings so RadioProgram.settings
  * only contains radio-wide settings.
  */
 export function settingsWithoutChannels(memoryMap: RadioMemoryMap, settings: RadioSettings): RadioSettings {
   const bindings = memoryMap.channelBindings;
+  const zoneRecords = memoryMap.zoneBindings?.records;
 
-  if (!bindings) {
+  if (!bindings && !zoneRecords) {
     return settings;
   }
 
   const next: RadioSettings = { ...settings };
-  delete next[bindings.records];
 
-  if (bindings.names) {
-    delete next[bindings.names];
+  if (bindings) {
+    delete next[bindings.records];
+
+    if (bindings.names) {
+      delete next[bindings.names];
+    }
+
+    if (bindings.extras) {
+      delete next[bindings.extras];
+    }
   }
 
-  if (bindings.extras) {
-    delete next[bindings.extras];
+  if (zoneRecords) {
+    delete next[zoneRecords];
   }
 
   return next;
@@ -598,11 +685,16 @@ export function decodeRadioProgram(
   memoryConfig: RadioMemoryConfig,
 ): RadioProgram {
   const decoded = decodeMemoryMap(memoryMap, contents, memoryConfig);
-
-  return {
+  const program: RadioProgram = {
     channels: bindingsToChannels(memoryMap, decoded),
     settings: settingsWithoutChannels(memoryMap, decoded),
   };
+
+  if (memoryMap.zoneBindings) {
+    program.zones = bindingsToZones(memoryMap, decoded);
+  }
+
+  return program;
 }
 
 /**
