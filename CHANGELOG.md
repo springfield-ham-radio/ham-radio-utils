@@ -1,3 +1,9 @@
+## [4.31.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.30.0...v4.31.0) (2026-12-30)
+
+### Features
+
+* **memory:** add zone decoding and channel display labels ([#78](https://github.com/springfield-ham-radio/ham-radio-utils/issues/78)) ([4ea00b8](https://github.com/springfield-ham-radio/ham-radio-utils/commit/4ea00b8da0d6b3bdcd53ad7986c84a7cafc5bf82))
+
 ## [4.30.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.29.0...v4.30.0) (2026-12-29)
 
 ### Features
