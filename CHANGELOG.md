@@ -1,3 +1,9 @@
+## [4.31.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.31.0...v4.31.1) (2026-12-31)
+
+### Bug Fixes
+
+* **deps:** pin minimatch 11.0.31 for GHSA-p9q2-3w37-w9wr ([#79](https://github.com/springfield-ham-radio/ham-radio-utils/issues/79)) ([b119a73](https://github.com/springfield-ham-radio/ham-radio-utils/commit/b119a73ff8593f430c5ee19e1ce416263cd55e02))
+
 ## [4.31.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.30.0...v4.31.0) (2026-12-30)
 
 ### Features
