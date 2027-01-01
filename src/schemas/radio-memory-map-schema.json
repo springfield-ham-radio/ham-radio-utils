@@ -227,6 +227,16 @@
         }
       }
     },
+    "menuItem": {
+      "type": "object",
+      "required": ["number", "label"],
+      "properties": {
+        "number": { "type": "integer", "minimum": 0 },
+        "label": { "type": "string", "minLength": 1 },
+        "placeholder": { "enum": ["notDecoded", "noSetting"] }
+      },
+      "additionalProperties": false
+    },
     "group": {
       "type": "object",
       "required": ["id", "label"],
@@ -235,6 +245,11 @@
         "label": { "type": "string", "minLength": 1 },
         "description": { "type": "string" },
         "icon": { "type": "string", "minLength": 1 },
+        "layout": { "enum": ["menu"] },
+        "menuItems": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/menuItem" }
+        },
         "warning": {
           "type": "object",
           "required": ["title", "description"],
@@ -249,6 +264,17 @@
           "items": { "$ref": "#/definitions/subgroup" }
         }
       },
+      "allOf": [
+        {
+          "if": { "required": ["menuItems"] },
+          "then": {
+            "required": ["layout"],
+            "properties": {
+              "layout": { "const": "menu" }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "subgroup": {

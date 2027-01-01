@@ -55,7 +55,8 @@ export class SchemaValidator {
 
     const specialsErrors = memoryMapSpecialsConsistencyErrors(memoryMap);
     const profileErrors = memoryMapProfilesConsistencyErrors(memoryMap);
-    const errors = [...specialsErrors, ...profileErrors];
+    const menuItemsErrors = memoryMapMenuItemsConsistencyErrors(memoryMap);
+    const errors = [...specialsErrors, ...profileErrors, ...menuItemsErrors];
 
     if (errors.length === 0) {
       return schemaResult;
@@ -161,4 +162,94 @@ function memoryMapProfilesConsistencyErrors(memoryMap: unknown): string[] {
   }
 
   return errors;
+}
+
+/**
+ * Semantic checks for `layout: "menu"` groups and their `menuItems`.
+ */
+export function memoryMapMenuItemsConsistencyErrors(memoryMap: unknown): string[] {
+  if (!isRecord(memoryMap) || !Array.isArray(memoryMap.groups)) {
+    return [];
+  }
+
+  const fieldMenuNumbersByGroup = memoryMapFieldMenuNumbersByGroup(memoryMap);
+  const errors: string[] = [];
+
+  for (const group of memoryMap.groups) {
+    if (!isRecord(group) || group.layout !== 'menu' || !Array.isArray(group.menuItems)) {
+      continue;
+    }
+
+    const groupId = typeof group.id === 'string' ? group.id : 'unknown';
+    const fieldNumbers = fieldMenuNumbersByGroup.get(groupId) ?? new Set<number>();
+    const seenNumbers = new Set<number>();
+
+    for (const item of group.menuItems) {
+      if (!isRecord(item) || typeof item.number !== 'number') {
+        continue;
+      }
+
+      const { number } = item;
+
+      if (seenNumbers.has(number)) {
+        errors.push(`group "${groupId}": duplicate menuItems number ${number}`);
+      } else {
+        seenNumbers.add(number);
+      }
+
+      const placeholder = item.placeholder;
+      const isPlaceholder = placeholder === 'notDecoded' || placeholder === 'noSetting';
+
+      if (isPlaceholder) {
+        if (fieldNumbers.has(number)) {
+          errors.push(
+            `group "${groupId}": menuItems number ${number} is a placeholder but a field in the group uses the same menu number`,
+          );
+        }
+      } else if (!fieldNumbers.has(number)) {
+        errors.push(`group "${groupId}": menuItems number ${number} has no matching field in the group`);
+      }
+    }
+  }
+
+  return errors;
+}
+
+function memoryMapFieldMenuNumbersByGroup(memoryMap: Record<string, unknown>): Map<string, Set<number>> {
+  const byGroup = new Map<string, Set<number>>();
+
+  if (!Array.isArray(memoryMap.structs)) {
+    return byGroup;
+  }
+
+  for (const struct of memoryMap.structs) {
+    if (!isRecord(struct) || !Array.isArray(struct.fields)) {
+      continue;
+    }
+
+    for (const field of struct.fields) {
+      if (!isRecord(field) || !isRecord(field.ui)) {
+        continue;
+      }
+
+      const group = field.ui.group;
+      if (typeof group !== 'string') {
+        continue;
+      }
+
+      const menu = field.ui.menu;
+      if (!isRecord(menu) || typeof menu.number !== 'number') {
+        continue;
+      }
+
+      let numbers = byGroup.get(group);
+      if (!numbers) {
+        numbers = new Set<number>();
+        byGroup.set(group, numbers);
+      }
+      numbers.add(menu.number);
+    }
+  }
+
+  return byGroup;
 }

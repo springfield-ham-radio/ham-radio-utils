@@ -785,6 +785,186 @@ describe('memory-map schema profiles', () => {
   });
 });
 
+describe('memory-map schema menu layout', () => {
+  function menuLayoutMap(overrides?: { groups?: unknown[]; fields?: unknown[] }) {
+    return {
+      structs: [
+        {
+          id: 'settings',
+          seek: 0,
+          fields: overrides?.fields ?? [
+            {
+              id: 'modeA',
+              type: 'u8',
+              ui: {
+                group: 'display',
+                label: 'Mode A',
+                widget: 'select',
+                menu: { number: 10 },
+              },
+            },
+            {
+              id: 'modeB',
+              type: 'u8',
+              ui: {
+                group: 'display',
+                subgroup: 'modes',
+                label: 'Mode B',
+                widget: 'select',
+                menu: { number: 10 },
+              },
+            },
+          ],
+        },
+      ],
+      groups: overrides?.groups ?? [
+        {
+          id: 'display',
+          label: 'Display',
+          layout: 'menu',
+          menuItems: [
+            { number: 10, label: 'CH Mode Display' },
+            { number: 12, label: 'Language', placeholder: 'notDecoded' },
+          ],
+        },
+      ],
+    };
+  }
+
+  it('accepts a valid menu layout group', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(menuLayoutMap());
+    expect(result.valid).toBe(true);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('rejects menuItems when layout is not menu', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            menuItems: [{ number: 1, label: 'Item' }],
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes("required property 'layout'"))).toBe(true);
+  });
+
+  it('rejects an unknown layout value', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            layout: 'grid',
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes('layout'))).toBe(true);
+  });
+
+  it('rejects an unknown menuItems placeholder value', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            layout: 'menu',
+            menuItems: [{ number: 12, label: 'Language', placeholder: 'missing' }],
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes('placeholder'))).toBe(true);
+  });
+
+  it('rejects duplicate menuItems numbers in one group', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            layout: 'menu',
+            menuItems: [
+              { number: 10, label: 'CH Mode Display' },
+              { number: 10, label: 'Duplicate' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errors!.some((error) => error.includes('display') && error.includes('duplicate menuItems number 10'))).toBe(
+      true,
+    );
+  });
+
+  it('rejects a placeholder menuItems number that matches a field in the group', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            layout: 'menu',
+            menuItems: [{ number: 10, label: 'CH Mode Display', placeholder: 'notDecoded' }],
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(
+      result.errors!.some(
+        (error) => error.includes('display') && error.includes('placeholder') && error.includes('number 10'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects a menuItems label entry with no matching field in the group', () => {
+    const validator = new SchemaValidator();
+    const result = validator.validateMemoryMap(
+      menuLayoutMap({
+        groups: [
+          {
+            id: 'display',
+            label: 'Display',
+            layout: 'menu',
+            menuItems: [{ number: 99, label: 'Orphan item' }],
+          },
+        ],
+        fields: [
+          {
+            id: 'modeA',
+            type: 'u8',
+            ui: { group: 'display', label: 'Mode A', widget: 'select', menu: { number: 10 } },
+          },
+        ],
+      }),
+    );
+    expect(result.valid).toBe(false);
+    expect(
+      result.errors!.some(
+        (error) => error.includes('display') && error.includes('no matching field') && error.includes('number 99'),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe('memory-map schema paged fields', () => {
   const pagedMap = {
     pageTable: { segment: 'mainConfig', pageSize: 4096, tagOffset: 4095 },
