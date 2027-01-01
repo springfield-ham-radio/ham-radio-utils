@@ -852,7 +852,7 @@ describe('memory-map schema menu layout', () => {
       }),
     );
     expect(result.valid).toBe(false);
-    expect(result.errors!.some((error) => error.includes('menuItems') && error.includes('layout'))).toBe(true);
+    expect(result.errors!.some((error) => error.includes("required property 'layout'"))).toBe(true);
   });
 
   it('rejects an unknown layout value', () => {
