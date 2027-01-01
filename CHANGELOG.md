@@ -1,3 +1,9 @@
+## [4.32.0](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.31.1...v4.32.0) (2027-01-01)
+
+### Features
+
+* **memory-map:** validate menu layout groups ([#81](https://github.com/springfield-ham-radio/ham-radio-utils/issues/81)) ([fa01ca9](https://github.com/springfield-ham-radio/ham-radio-utils/commit/fa01ca90f46029e69019fccf94269429cd6cf74a))
+
 ## [4.31.1](https://github.com/springfield-ham-radio/ham-radio-utils/compare/v4.31.0...v4.31.1) (2026-12-31)
 
 ### Bug Fixes
